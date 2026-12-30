@@ -1,0 +1,214 @@
+import "docgen"
+import "std/fs"
+import "std/os"
+
+fn usage() -> str {
+    return """
+kraken-docs — Zero-account Git Package Index and Auto-Docs Generator for Kraken
+
+Usage:
+  kraken-docs build [options]
+      Build static HTML docs + package directory from packages.toml.
+
+  kraken-docs index <repo-or-path> [options]
+      Add a public Git repo (such as github.com/owner/repo) or local folder
+      to packages.toml and rebuild the static HTML site (no account needed).
+
+  kraken-docs serve [options]
+      Run the live zero-account Git package index and docs server.
+
+Options:
+  --manifest <file>    Path to packages.toml (default: packages.toml)
+  --out <dir>          Static HTML output directory (default: dist)
+  --md <dir>           Generated Markdown + SUMMARY.md directory (default: generated-md)
+  --cache <dir>        Git clone cache directory (default: .cache/repos)
+  --db <file>          SQLite index path for serve mode (default: registry.db)
+  --host <addr>        Bind host for serve mode (default: 127.0.0.1)
+  --port <num>         Bind port for serve mode (default: 8090)
+  --category <name>    Category for `index` command (default: Libraries)
+  --allow-local        Allow indexing local folders via POST /api/index
+  -h, --help           Show this help message
+"""
+}
+
+fn main() {
+    let args = os.args()
+    if args.len() < 2 {
+        print(usage())
+        return
+    }
+
+    let cmd = &args[1]
+    if cmd == "-h" || cmd == "--help" || cmd == "help" {
+        print(usage())
+        return
+    }
+
+    let mut manifest = str("packages.toml")
+    let mut out_dir = str("dist")
+    let mut md_dir = str("generated-md")
+    let mut cache_dir = str(".cache/repos")
+    let mut db_path = str("registry.db")
+    let mut host = str("127.0.0.1")
+    let mut port: u16 = 8090u16
+    let mut category = str("Libraries")
+    let mut allow_local = false
+    let mut positionals: [str] = []
+
+    let mut i = 2usize
+    while i < args.len() {
+        let arg = &args[i]
+        if arg == "-h" || arg == "--help" {
+            print(usage())
+            return
+        } else if arg == "--allow-local" {
+            allow_local = true
+            i += 1
+        } else if arg == "--manifest" && i + 1 < args.len() {
+            manifest = args[i + 1].copy()
+            i += 2
+        } else if arg == "--out" && i + 1 < args.len() {
+            out_dir = args[i + 1].copy()
+            i += 2
+        } else if arg == "--md" && i + 1 < args.len() {
+            md_dir = args[i + 1].copy()
+            i += 2
+        } else if arg == "--cache" && i + 1 < args.len() {
+            cache_dir = args[i + 1].copy()
+            i += 2
+        } else if arg == "--db" && i + 1 < args.len() {
+            db_path = args[i + 1].copy()
+            i += 2
+        } else if arg == "--host" && i + 1 < args.len() {
+            host = args[i + 1].copy()
+            i += 2
+        } else if arg == "--port" && i + 1 < args.len() {
+            let p = args[i + 1].parse_int() else {
+                os.eprint(&f"invalid --port value: {args[i + 1]}")
+                os.exit(2)
+            }
+            if p < 1 || p > 65535 {
+                os.eprint("--port must be between 1 and 65535")
+                os.exit(2)
+            }
+            port = p as u16
+            i += 2
+        } else if arg == "--category" && i + 1 < args.len() {
+            category = args[i + 1].copy()
+            i += 2
+        } else if arg.starts_with("--") {
+            os.eprint(&f"unknown option: {arg}")
+            os.exit(2)
+        } else {
+            positionals.push(arg.copy())
+            i += 1
+        }
+    }
+
+    if cmd == "build" {
+        run_build(&manifest, &out_dir, &md_dir, &cache_dir) else err {
+            os.eprint(&f"error: {err}")
+            os.exit(1)
+        }
+        return
+    }
+
+    if cmd == "index" {
+        if positionals.is_empty() {
+            os.eprint("usage: kraken-docs index <repo-or-path> [--category <name>]")
+            os.exit(2)
+        }
+        run_index(&positionals[0], &category, &manifest, &out_dir, &md_dir, &cache_dir) else err {
+            os.eprint(&f"error: {err}")
+            os.exit(1)
+        }
+        return
+    }
+
+    if cmd == "serve" {
+        run_serve(
+            &host,
+            port,
+            &db_path,
+            &manifest,
+            &out_dir,
+            &md_dir,
+            &cache_dir,
+            allow_local,
+        ) else err {
+            os.eprint(&f"error: {err}")
+            os.exit(1)
+        }
+        return
+    }
+
+    os.eprint(&f"unknown command: {cmd}\n\n{usage()}")
+    os.exit(2)
+}
+
+fn run_build(manifest: &str, out_dir: &str, md_dir: &str, cache_dir: &str) fails str {
+    let sources = try docgen.load_manifest(manifest)
+    if sources.is_empty() {
+        fail f"no [[package]] entries found in '{manifest}'"
+    }
+    let report = try docgen.build_site_from_sources(&sources, out_dir, md_dir, cache_dir, false)
+    let pct = report.total_items > 0 ? (report.documented_items * 100) / report.total_items : 100
+    print(
+        f"Built {report.packages.len()} packages ({report.total_items} APIs, {pct}% documented, {report.example_count} code examples, {report.search_entries} search entries)",
+    )
+    print(f"Markdown: {md_dir}/SUMMARY.md")
+    print(f"HTML:     {out_dir}/index.html")
+}
+
+fn run_index(
+    target: &str,
+    category: &str,
+    manifest: &str,
+    out_dir: &str,
+    md_dir: &str,
+    cache_dir: &str,
+) fails str {
+    let mut repo = str("")
+    let mut local_path = str("")
+    if fs.is_dir(target) {
+        local_path = target.copy()
+    } else {
+        let norm = try docgen.normalize_repo_url(target)
+        repo = norm.display_repo
+    }
+
+    // Validate & parse first so broken repos are never added to packages.toml.
+    let probe = docgen.PackageSource(
+        repo: repo.copy(),
+        local_path: local_path.copy(),
+        category: category.copy(),
+        summary_override: str(""),
+    )
+    let pkg = try docgen.load_package_source(&probe, cache_dir)
+    let added = try docgen.append_to_manifest(manifest, &repo, &local_path, category)
+    if added {
+        print(f"Added {pkg.name} v{pkg.version} to {manifest}")
+    } else {
+        print(f"Refreshed {pkg.name} v{pkg.version} (already in {manifest})")
+    }
+    try run_build(manifest, out_dir, md_dir, cache_dir)
+}
+
+fn run_serve(
+    host: &str,
+    port: u16,
+    db_path: &str,
+    manifest: &str,
+    out_dir: &str,
+    md_dir: &str,
+    cache_dir: &str,
+    allow_local: bool,
+) fails str {
+    let state = try docgen.init_registry(db_path, manifest, out_dir, md_dir, cache_dir, allow_local)
+    let count = state.with_lock(|s| s.list_summaries() else _ { [] }).len()
+    let server = try docgen.build_registry_server(state)
+    print(f"Kraken Package Index ready with {count} packages")
+    print(f"Directory: http://{host}:{port}/")
+    print(f"Index new: http://{host}:{port}/add")
+    try server.listen(host, port)
+}

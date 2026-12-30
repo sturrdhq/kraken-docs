@@ -1,0 +1,691 @@
+/// Shared Kraken-styled light/dark CSS for the package index and documentation pages.
+pub const SITE_CSS: &str = """
+:root {
+  --coral: #FF5B3A;
+  --block: #FFD23F;
+  --ink: #06222B;
+  --code: #F1F6F4;
+  --grey: #4A626A;
+  --line: #D3DEDB;
+  --ground: #ffffff;
+  --surface: #FAFDFC;
+  --deep: #06222B;
+  --edge: #06222B;
+  --on-ink: #ffffff;
+  --hover: #0E333E;
+  --ink-code: #E6FBF4;
+  --ink-dim: #9FC0C4;
+  --mint: #93E9D2;
+  --bad: #FF8A6E;
+  --head: ui-rounded, "SF Pro Display", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --text: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --bar: 64px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #E9F3F1;
+  --ground: #06222B;
+  --surface: #0A2B36;
+  --code: #0E333E;
+  --grey: #9FC0C4;
+  --line: #21404A;
+  --deep: #03161C;
+  --edge: transparent;
+  --on-ink: #06222B;
+  --hover: #ffffff;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { background: var(--ground); color: var(--ink); font-family: var(--text); font-size: 16.5px; line-height: 1.65; }
+h1, h2 { font-family: var(--head); font-weight: 800; letter-spacing: -0.02em; }
+h3 { font-weight: 800; }
+code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
+ul, ol { list-style: none; }
+a { color: inherit; }
+button, input, select { font: inherit; color: inherit; background: none; border: 0; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--coral); outline-offset: 2px; border-radius: 4px; }
+[hidden] { display: none !important; }
+
+/* Syntax colours matching Kraken docs */
+.k { color: #B92D0B; font-weight: 700; }
+.y { color: #0B5F8A; font-weight: 600; }
+.s { color: #0A7355; }
+.n { color: #855600; }
+.m { color: #566E75; font-style: italic; }
+[data-theme="dark"] .k { color: var(--bad); }
+[data-theme="dark"] .y { color: #8FCBEB; }
+[data-theme="dark"] .s { color: var(--mint); }
+[data-theme="dark"] .n { color: var(--block); }
+[data-theme="dark"] .m { color: var(--ink-dim); }
+
+/* Clickable type/symbol links inside code */
+a.ref { text-decoration: underline dotted; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+a.ref:hover { text-decoration: underline solid 2px; color: var(--coral); }
+
+/* Top bar */
+.top { position: sticky; top: 0; z-index: 20; background: var(--ground); border-bottom: 1px solid var(--line); }
+.top .in { display: flex; align-items: center; gap: 20px; height: var(--bar); max-width: 1440px; margin: 0 auto; padding: 0 28px; }
+.brand { display: flex; align-items: center; gap: 10px; font-family: var(--head); font-weight: 900; font-size: 20px; text-decoration: none; white-space: nowrap; }
+.brand .mark { width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--edge); background: var(--block); box-shadow: 3px 3px 0 var(--coral); display: inline-block; }
+.brand span em { font-style: normal; color: var(--coral); font-weight: 700; font-size: 14px; margin-left: 6px; letter-spacing: 0; }
+
+.tabs { display: flex; align-items: center; gap: 6px; margin-right: auto; font-weight: 700; font-size: 15px; }
+.tabs a { padding: 8px 12px; border-radius: 8px; color: var(--grey); text-decoration: none; }
+.tabs a:hover, .tabs a[aria-current="page"] { color: var(--ink); background: var(--code); }
+
+.tools { display: flex; align-items: center; gap: 10px; }
+.find { position: relative; }
+.find input { width: 320px; height: 38px; padding: 0 38px 0 14px; border: 2px solid var(--line); border-radius: 9px; background: var(--ground); font-size: 14.5px; }
+.find input:focus { outline: 0; border-color: var(--ink); }
+.find kbd { position: absolute; right: 10px; top: 7px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px; font-weight: 700; color: var(--grey); pointer-events: none; }
+
+.hits { position: absolute; right: 0; top: calc(100% + 8px); width: min(560px, calc(100vw - 32px)); max-height: min(520px, calc(100vh - 96px)); overflow-y: auto; padding: 6px; border: 2px solid var(--ink); border-radius: 12px; background: var(--ground); box-shadow: 0 16px 40px rgba(6, 34, 43, 0.16); z-index: 40; }
+.hits a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 9px 12px; border-radius: 8px; text-decoration: none; font-size: 14px; color: var(--grey); }
+.hits a:hover, .hits a[aria-selected="true"] { background: var(--code); color: var(--ink); }
+.hits b { font-family: var(--mono); font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
+.hits small { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--code); color: var(--grey); align-self: start; }
+.hits span { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.hits p { padding: 14px; font-size: 14.5px; color: var(--grey); }
+
+.theme-btn { width: 38px; height: 38px; border: 2px solid var(--line); border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; }
+.theme-btn:hover { border-color: var(--ink); }
+
+/* 3-column doc layout */
+.cols { display: grid; grid-template-columns: 260px minmax(0, 1fr); max-width: 1440px; margin: 0 auto; min-height: calc(100vh - var(--bar)); }
+.side { border-right: 1px solid var(--line); }
+.where { display: none; }
+#docs-pages { position: sticky; top: var(--bar); max-height: calc(100vh - var(--bar)); overflow-y: auto; padding: 22px 14px 56px 18px; font-size: 14.5px; }
+#docs-pages h2 { margin: 20px 0 6px; padding: 0 10px; font-family: var(--text); font-weight: 800; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--grey); }
+#docs-pages h2:first-child { margin-top: 4px; }
+#docs-pages a { display: block; padding: 6px 10px; border-radius: 7px; color: var(--grey); text-decoration: none; font-weight: 600; }
+#docs-pages a:hover { background: var(--code); color: var(--ink); }
+#docs-pages a[aria-current] { position: relative; padding-left: 28px; background: var(--code); color: var(--ink); font-weight: 800; }
+#docs-pages a[aria-current]::before { content: ""; position: absolute; left: 9px; top: 11px; width: 11px; height: 11px; border: 2px solid var(--edge); border-radius: 3px; background: var(--block); }
+
+.page { display: grid; grid-template: "banner toc" auto "start toc" auto "rest toc" 1fr / minmax(0, 1fr) 256px; min-width: 0; }
+.pkg-banner { grid-area: banner; max-width: 860px; padding: 28px 44px 0; }
+.pkg-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 700; background: var(--code); color: var(--ink); border: 1px solid var(--line); text-decoration: none; }
+.pill.ver { background: var(--block); color: #06222B; border-color: var(--edge); }
+.pill.cat { color: var(--grey); }
+.pill.link:hover { border-color: var(--coral); color: var(--coral); }
+
+.install-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 10px; background: var(--deep); color: var(--ink-code); font-family: var(--mono); font-size: 13.5px; overflow-x: auto; }
+.install-bar code { white-space: nowrap; }
+.copy-btn { flex-shrink: 0; padding: 5px 11px; border-radius: 6px; background: rgba(255,255,255,0.12); color: #ffffff; font-family: var(--text); font-size: 12.5px; font-weight: 700; }
+.copy-btn:hover { background: var(--coral); }
+
+.body { min-width: 0; max-width: 860px; padding: 0 44px; }
+.start { grid-area: start; padding-top: 20px; }
+.rest { grid-area: rest; padding-bottom: 72px; }
+
+/* Right-side TOC */
+.toc { grid-area: toc; font-size: 13.5px; line-height: 1.45; }
+.toc:not(:has(li)) { display: none; }
+#docs-toc { position: sticky; top: calc(var(--bar) + 56px); max-height: calc(100vh - var(--bar) - 70px); overflow-y: auto; padding: 0 20px 30px 10px; }
+.toc button { position: sticky; top: var(--bar); display: block; width: 100%; padding: 28px 20px 10px 34px; font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--grey); text-align: left; cursor: default; }
+.toc a { position: relative; display: block; padding: 5px 0 5px 24px; color: var(--grey); text-decoration: none; overflow-wrap: break-word; }
+.toc a:hover { color: var(--ink); }
+#docs-toc > li { position: relative; }
+#docs-toc > li::before { content: ""; position: absolute; left: 7px; top: 0; bottom: 0; width: 2.5px; background: var(--coral); }
+#docs-toc > li:first-child::before { top: 14px; }
+#docs-toc > li:last-child::before { bottom: auto; height: 14px; }
+#docs-toc > li:only-child::before { content: none; }
+#docs-toc > li > a::before { content: ""; position: absolute; left: 3px; top: 9px; width: 10px; height: 10px; border: 2.5px solid var(--coral); border-radius: 50%; background: var(--ground); }
+#docs-toc > li.on > a { color: var(--ink); font-weight: 800; }
+#docs-toc > li.on > a::before { left: 1px; top: 7px; width: 14px; height: 14px; border: 2px solid var(--edge); border-radius: 4px; background: var(--block); }
+
+/* Article prose */
+.body h1 { margin-top: 6px; font-size: 38px; line-height: 1.15; }
+.body h1 + p { margin-top: 12px; font-size: 18px; line-height: 1.6; color: var(--grey); }
+.body h2 { margin-top: 48px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 25px; line-height: 1.25; scroll-margin-top: calc(var(--bar) + 20px); }
+.body h3 { margin-top: 30px; font-size: 18px; line-height: 1.35; font-family: var(--mono); scroll-margin-top: calc(var(--bar) + 20px); }
+.body h4 { margin-top: 22px; font-size: 16px; }
+.body p { margin-top: 12px; }
+.body a { text-decoration: underline; text-decoration-color: var(--coral); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.body a:hover { text-decoration-thickness: 3px; }
+.body :is(p, li) > code { padding: 1px 6px; border-radius: 5px; background: var(--code); font-size: 0.9em; }
+.body ul { display: grid; gap: 6px; margin-top: 12px; }
+.body ul > li { position: relative; padding-left: 20px; }
+.body ul > li::before { content: ""; position: absolute; left: 2px; top: 10px; width: 7px; height: 7px; border-radius: 2px; background: var(--coral); }
+.body ol { display: grid; gap: 6px; margin-top: 12px; counter-reset: n; }
+.body ol > li { position: relative; padding-left: 30px; counter-increment: n; }
+.body ol > li::before { content: counter(n); position: absolute; left: 0; top: 2px; width: 21px; height: 21px; border-radius: 6px; background: var(--block); color: #06222B; font-weight: 800; font-size: 13px; line-height: 21px; text-align: center; }
+
+.code-wrap { position: relative; margin-top: 14px; }
+.body pre { margin-top: 14px; padding: 14px 18px; overflow-x: auto; border-radius: 10px; background: var(--code); font-size: 14px; line-height: 1.55; }
+.code-wrap pre { margin-top: 0; }
+.body pre:has(> .language-api) { margin-top: 10px; padding: 11px 16px; border-left: 4px solid var(--coral); border-radius: 0 9px 9px 0; }
+.code-copy { position: absolute; right: 8px; top: 8px; padding: 4px 9px; border-radius: 6px; font-family: var(--text); font-size: 12px; font-weight: 700; color: var(--grey); background: var(--ground); border: 1px solid var(--line); opacity: 0.85; }
+.code-copy:hover { opacity: 1; border-color: var(--ink); color: var(--ink); }
+
+.body table { width: 100%; margin-top: 16px; border-collapse: collapse; font-size: 15px; line-height: 1.5; }
+.body th { padding: 7px 16px 7px 0; border-bottom: 2px solid var(--line); font-weight: 800; font-size: 13.5px; text-align: left; color: var(--grey); }
+.body td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: break-word; }
+.body td:first-child code { font-weight: 700; }
+
+.turn { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 56px; }
+.turn a { padding: 14px 18px; border: 2px solid var(--line); border-radius: 10px; text-decoration: none; font-weight: 800; font-size: 16px; }
+.turn a:hover { border-color: var(--ink); }
+.turn a[rel="next"] { text-align: right; }
+.turn a:only-child[rel="next"] { grid-column: 2; }
+.turn span { display: block; font-weight: 600; font-size: 13px; color: var(--grey); }
+
+/* Registry Home & Directory */
+.hub { max-width: 1180px; margin: 0 auto; padding: 40px 28px 80px; }
+.hero { display: grid; gap: 16px; padding: 36px 36px 32px; border-radius: 16px; background: var(--surface); border: 2px solid var(--line); }
+.hero h1 { font-size: clamp(30px, 4.4vw, 46px); line-height: 1.1; }
+.hero h1 span { color: var(--coral); }
+.hero p { max-width: 680px; font-size: 17.5px; color: var(--grey); }
+.hero-search { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.hero-search input { flex: 1 1 320px; height: 46px; padding: 0 16px; border: 2px solid var(--ink); border-radius: 10px; background: var(--ground); font-size: 16px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 46px; padding: 0 20px; border: 2px solid var(--line); border-radius: 10px; font-weight: 700; font-size: 15px; text-decoration: none; background: var(--ground); }
+.btn:hover { border-color: var(--ink); }
+.btn.main { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.btn.main:hover { background: var(--hover); border-color: var(--hover); }
+
+.stats { display: flex; flex-wrap: wrap; gap: 22px; margin-top: 4px; font-size: 14.5px; font-weight: 700; color: var(--grey); }
+.stats strong { color: var(--ink); font-size: 17px; margin-right: 4px; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 20px; }
+.filter-btn { padding: 7px 14px; border-radius: 999px; border: 1.5px solid var(--line); font-size: 14px; font-weight: 700; color: var(--grey); background: var(--ground); }
+.filter-btn:hover { border-color: var(--ink); color: var(--ink); }
+.filter-btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 18px; }
+.card { display: flex; flex-direction: column; gap: 12px; padding: 20px 22px; border: 2px solid var(--line); border-radius: 14px; background: var(--ground); transition: border-color 0.12s ease, transform 0.12s ease; }
+.card:hover { border-color: var(--ink); transform: translateY(-2px); }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.card-title { font-family: var(--mono); font-size: 20px; font-weight: 800; text-decoration: none; }
+.card-title:hover { color: var(--coral); }
+.card-summary { font-size: 15px; color: var(--grey); line-height: 1.5; flex-grow: 1; }
+.card-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12.5px; color: var(--grey); }
+.card-install { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 8px; background: var(--code); font-family: var(--mono); font-size: 12.5px; overflow: hidden; }
+.card-install code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--line); font-size: 14px; font-weight: 700; }
+.card-foot a { text-decoration: none; color: var(--coral); }
+.card-foot a:hover { text-decoration: underline; }
+
+.callout { margin-top: 44px; padding: 26px 28px; border-radius: 14px; border: 2px solid var(--line); background: var(--surface); display: grid; gap: 10px; }
+.callout h2 { font-size: 22px; }
+.callout p { color: var(--grey); font-size: 15.5px; }
+.callout pre { padding: 12px 16px; border-radius: 9px; background: var(--code); overflow-x: auto; font-size: 13.5px; }
+
+/* Add Package form */
+.form-card { max-width: 680px; margin: 36px auto 80px; padding: 30px; border: 2px solid var(--line); border-radius: 16px; background: var(--surface); display: grid; gap: 16px; }
+.field { display: grid; gap: 6px; }
+.field label { font-weight: 700; font-size: 14.5px; }
+.field input, .field select { height: 44px; padding: 0 14px; border: 2px solid var(--line); border-radius: 9px; background: var(--ground); font-size: 15px; }
+.field input:focus, .field select:focus { outline: 0; border-color: var(--ink); }
+.alert { padding: 12px 16px; border-radius: 9px; font-size: 14.5px; font-weight: 600; background: var(--code); border-left: 4px solid var(--coral); }
+
+.foot { max-width: 1440px; margin: 48px auto 0; padding: 24px 28px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--grey); }
+.foot a { text-decoration: none; font-weight: 700; color: var(--ink); }
+.foot a:hover { color: var(--coral); }
+
+@media (max-width: 1120px) {
+  .page { display: block; }
+  .pkg-banner, .body, .toc { max-width: 860px; }
+  .toc { padding: 0 44px; }
+  .toc button { position: static; padding: 12px 0 6px; }
+  #docs-toc { position: static; max-height: none; }
+}
+
+@media (max-width: 860px) {
+  .cols { display: block; }
+  .side { border-right: 0; border-bottom: 1px solid var(--line); }
+  .where { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 12px 20px; background: var(--code); font-weight: 800; font-size: 14.5px; }
+  #docs-pages { display: none; position: static; max-height: none; padding: 10px 14px 18px; background: var(--code); }
+  #docs-pages.open { display: block; }
+  .pkg-banner, .body, .toc { padding-left: 20px; padding-right: 20px; }
+  .find input { width: 190px; }
+  .tabs { display: none; }
+}
+"""
+
+/// Client-side interactivity: light/dark theme, instant `/` search across packages & symbols,
+/// copy buttons, category filtering, and scroll-tracking TOC.
+pub const APP_JS: &str = """
+(() => {
+  // Theme switcher
+  const root = document.documentElement;
+  const saved = localStorage.getItem('kraken-docs-theme');
+  if (saved) root.setAttribute('data-theme', saved);
+  else if (window.matchMedia('(prefers-color-scheme: dark)').matches) root.setAttribute('data-theme', 'dark');
+
+  const themeBtn = document.querySelector('.theme-btn');
+  const syncThemeIcon = () => {
+    if (!themeBtn) return;
+    const dark = root.getAttribute('data-theme') === 'dark';
+    themeBtn.textContent = dark ? '☀' : '☾';
+    themeBtn.setAttribute('aria-label', dark ? 'Switch to light theme' : 'Switch to dark theme');
+  };
+  syncThemeIcon();
+  themeBtn?.addEventListener('click', () => {
+    const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    localStorage.setItem('kraken-docs-theme', next);
+    syncThemeIcon();
+  });
+
+  // Mobile sidebar toggle
+  const whereBtn = document.querySelector('.where');
+  const sideNav = document.getElementById('docs-pages');
+  whereBtn?.addEventListener('click', () => {
+    const open = sideNav.classList.toggle('open');
+    whereBtn.setAttribute('aria-expanded', String(open));
+  });
+
+  // Copy buttons for install bars and code blocks
+  const flashCopy = (btn, text) => {
+    navigator.clipboard?.writeText(text).then(() => {
+      const old = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = old; }, 1400);
+    }).catch(() => {});
+  };
+
+  document.querySelectorAll('[data-copy]').forEach(btn => {
+    btn.addEventListener('click', () => flashCopy(btn, btn.getAttribute('data-copy') || ''));
+  });
+
+  document.querySelectorAll('.body pre').forEach(pre => {
+    if (pre.parentElement?.classList.contains('code-wrap')) return;
+    const code = pre.querySelector('code');
+    if (!code) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'code-wrap';
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'code-copy';
+    btn.textContent = 'Copy';
+    btn.addEventListener('click', () => flashCopy(btn, code.textContent || ''));
+    wrap.appendChild(btn);
+  });
+
+  // Instant search across all packages and public symbols (works on file:// and http://)
+  const form = document.getElementById('docs-find');
+  const input = form?.querySelector('input');
+  const hits = document.getElementById('docs-hits');
+  const getIndex = () => Array.isArray(window.KRAKEN_SEARCH) ? window.KRAKEN_SEARCH : [];
+
+  const scoreItem = (item, q, terms) => {
+    const title = (item.title || '').toLowerCase();
+    const pkg = (item.pkg || '').toLowerCase();
+    const sum = (item.summary || '').toLowerCase();
+    const sig = (item.signature || '').toLowerCase();
+    const tail = title.split('.').pop() || title;
+    if (title === q || tail === q) return 140 + (item.kind === 'package' ? 20 : 0);
+    if (pkg === q && item.kind === 'package') return 150;
+    if (tail.startsWith(q)) return 105;
+    if (title.startsWith(q)) return 95;
+    if (title.includes(q)) return 75;
+    let matched = 0;
+    for (const t of terms) {
+      if (title.includes(t) || sum.includes(t) || sig.includes(t) || pkg.includes(t)) matched++;
+    }
+    if (matched === terms.length && terms.length > 0) return 40 + (sum.includes(q) ? 15 : 0);
+    return 0;
+  };
+
+  let activeIdx = 0;
+  const renderHits = (query) => {
+    if (!hits) return;
+    const q = query.trim().toLowerCase();
+    if (!q) { hits.hidden = true; return; }
+    const terms = q.split(/\\s+/).filter(Boolean);
+    const ranked = getIndex()
+      .map(item => [scoreItem(item, q, terms), item])
+      .filter(([s]) => s > 0)
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, 14);
+    hits.replaceChildren();
+    if (!ranked.length) {
+      const p = document.createElement('p');
+      p.textContent = 'No matching packages or symbols found.';
+      hits.appendChild(p);
+      hits.hidden = false;
+      return;
+    }
+    ranked.forEach(([, item], idx) => {
+      const a = document.createElement('a');
+      a.href = item.href;
+      if (idx === 0) a.setAttribute('aria-selected', 'true');
+      const b = document.createElement('b');
+      b.textContent = item.title;
+      const small = document.createElement('small');
+      small.textContent = item.kind;
+      const span = document.createElement('span');
+      span.textContent = item.summary || item.signature || '';
+      a.append(b, small, span);
+      a.addEventListener('pointermove', () => setActive(idx));
+      hits.appendChild(a);
+    });
+    activeIdx = 0;
+    hits.hidden = false;
+  };
+
+  const setActive = (idx) => {
+    if (!hits) return;
+    const links = [...hits.querySelectorAll('a')];
+    if (!links.length) return;
+    activeIdx = (idx + links.length) % links.length;
+    links.forEach((a, i) => a.setAttribute('aria-selected', String(i === activeIdx)));
+    links[activeIdx].scrollIntoView({ block: 'nearest' });
+  };
+
+  input?.addEventListener('input', () => renderHits(input.value));
+  input?.addEventListener('focus', () => { if (input.value.trim()) renderHits(input.value); });
+  input?.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' && hits && !hits.hidden) { e.preventDefault(); setActive(activeIdx + 1); }
+    else if (e.key === 'ArrowUp' && hits && !hits.hidden) { e.preventDefault(); setActive(activeIdx - 1); }
+    else if (e.key === 'Escape' && hits) { hits.hidden = true; input.blur(); }
+  });
+  form?.addEventListener('submit', e => {
+    const links = hits && !hits.hidden ? [...hits.querySelectorAll('a')] : [];
+    if (links[activeIdx]) {
+      e.preventDefault();
+      window.location.href = links[activeIdx].getAttribute('href');
+    } else {
+      e.preventDefault();
+    }
+  });
+  document.addEventListener('click', e => {
+    if (form && hits && !form.contains(e.target)) hits.hidden = true;
+  });
+  document.addEventListener('keydown', e => {
+    if ((e.key === '/' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k')) &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        document.activeElement?.tagName !== 'TEXTAREA') {
+      e.preventDefault();
+      input?.focus();
+    }
+  });
+
+  // Home page live card filtering + category buttons
+  const hubFilter = document.getElementById('hub-filter');
+  const cards = [...document.querySelectorAll('.card[data-cat]')];
+  const filterBtns = [...document.querySelectorAll('.filter-btn')];
+  let selectedCat = 'All';
+
+  const applyHubFilters = () => {
+    const q = (hubFilter?.value || '').trim().toLowerCase();
+    cards.forEach(card => {
+      const cat = card.getAttribute('data-cat') || '';
+      const hay = (card.getAttribute('data-search') || '').toLowerCase();
+      const okCat = selectedCat === 'All' || cat === selectedCat;
+      const okText = !q || hay.includes(q);
+      card.hidden = !(okCat && okText);
+    });
+  };
+
+  hubFilter?.addEventListener('input', applyHubFilters);
+  filterBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectedCat = btn.getAttribute('data-filter') || 'All';
+      filterBtns.forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+      applyHubFilters();
+    });
+  });
+
+  // Scroll-spy for right-hand TOC
+  const tocItems = [...document.querySelectorAll('#docs-toc > li')];
+  if (tocItems.length) {
+    const targets = tocItems.map(li => {
+      const href = li.querySelector('a')?.getAttribute('href') || '';
+      const el = href.startsWith('#') ? document.getElementById(href.slice(1)) : null;
+      return { li, el };
+    }).filter(x => x.el);
+
+    const onScroll = () => {
+      let current = targets[0];
+      for (const item of targets) {
+        if (item.el.getBoundingClientRect().top <= 120) current = item;
+      }
+      tocItems.forEach(li => li.classList.toggle('on', li === current?.li));
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+  }
+})();
+"""
+
+/// HTML template rendered by `std/docs.Docs.render` for each package documentation page.
+pub const DOC_PAGE_TEMPLATE: &str = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}} · Kraken Packages</title>
+  <script>
+    (() => {
+      const t = localStorage.getItem('kraken-docs-theme');
+      if (t) document.documentElement.setAttribute('data-theme', t);
+      else if (window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="search-index.js" defer></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<body class="docs">
+  <header class="top">
+    <div class="in">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span><span>Kraken<em>packages</em></span></a>
+      <nav class="tabs" aria-label="Main navigation">
+        <a href="index.html">Directory</a>
+        {{mode_nav}}
+      </nav>
+      <div class="tools">
+        <form class="find" id="docs-find" role="search">
+          <input type="search" placeholder="Search packages &amp; symbols..." aria-label="Search packages and symbols" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+          <div class="hits" id="docs-hits" hidden></div>
+        </form>
+        <button class="theme-btn" type="button" aria-label="Toggle theme"></button>
+      </div>
+    </div>
+  </header>
+
+  <div class="cols">
+    <aside class="side">
+      <button class="where" type="button" aria-expanded="false" aria-controls="docs-pages"><span>{{section}}</span> · {{title}}</button>
+      <nav id="docs-pages" aria-label="Packages">
+        {{sidebar}}
+      </nav>
+    </aside>
+
+    <main class="page" id="docs-main">
+      <div class="pkg-banner">
+        <div class="pkg-meta-row">
+          <span class="pill ver">v{{pkg_version}}</span>
+          <span class="pill cat">{{section}}</span>
+          {{kraken_badge}}
+          <span class="pill">{{coverage_badge}}</span>
+          {{repo_link}}
+        </div>
+        {{install_box}}
+      </div>
+
+      <div class="body start">
+        {{intro}}
+      </div>
+
+      <nav class="toc" aria-label="On this page">
+        <button type="button">On this page</button>
+        <ol id="docs-toc">
+          {{toc}}
+        </ol>
+      </nav>
+
+      <div class="body rest">
+        {{deps_section}}
+        {{content}}
+        <div class="turn">
+          {{previous}}
+          {{next}}
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <footer class="foot">
+    <span>Kraken Package Index · Generated automatically from <code>kraken.toml</code> and <code>///</code> doc comments.</span>
+    <span><a href="index.html">All Packages</a></span>
+  </footer>
+</body>
+</html>
+"""
+
+/// HTML template for the Package Index landing page (`dist/index.html`).
+pub const HOME_PAGE_TEMPLATE: &str = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kraken Packages · Package Index &amp; Auto-Generated Docs</title>
+  <script>
+    (() => {
+      const t = localStorage.getItem('kraken-docs-theme');
+      if (t) document.documentElement.setAttribute('data-theme', t);
+      else if (window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="search-index.js" defer></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="in">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span><span>Kraken<em>packages</em></span></a>
+      <nav class="tabs" aria-label="Main navigation">
+        <a href="index.html" aria-current="page">Directory</a>
+        {{mode_nav}}
+      </nav>
+      <div class="tools">
+        <form class="find" id="docs-find" role="search">
+          <input type="search" placeholder="Jump to any function or type..." aria-label="Search symbols" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+          <div class="hits" id="docs-hits" hidden></div>
+        </form>
+        <button class="theme-btn" type="button" aria-label="Toggle theme"></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="hub">
+    <section class="hero">
+      <h1>Find and read <span>Kraken</span> packages</h1>
+      <p>Zero-account Git package index and auto-generated API documentation. Keep your library on GitHub or any Git host, document public code with <code>///</code> comments, and every reference page builds automatically.</p>
+      <div class="hero-search">
+        <input id="hub-filter" type="search" placeholder="Filter packages by name, category, or description..." autocomplete="off">
+        {{hero_cta}}
+      </div>
+      <div class="stats">
+        <span><strong>{{pkg_count}}</strong> packages</span>
+        <span><strong>{{item_count}}</strong> public APIs</span>
+        <span><strong>{{example_count}}</strong> code examples</span>
+        <span><strong>{{doc_pct}}%</strong> documented</span>
+      </div>
+    </section>
+
+    <div class="filters" role="group" aria-label="Filter by category">
+      <button class="filter-btn" type="button" data-filter="All" aria-pressed="true">All</button>
+      {{category_buttons}}
+    </div>
+
+    <section class="grid" aria-label="Packages">
+      {{package_cards}}
+    </section>
+
+    <section class="callout">
+      <h2>List your package — no account required</h2>
+      <p>Kraken installs packages directly from Git. You do not need an account, token, or separate host for your documentation. Write clear <code>///</code> comments and <code>```kraken</code> examples in <code>src/*.kr</code>, push a Git tag, and index your repository:</p>
+      <pre><code>kraken-docs index github.com/yourname/kraken-mylib</code></pre>
+      <p>Or run the live zero-account index server with <code>kraken-docs serve</code> so any developer can paste a public Git URL at <code>/add</code> and get instant generated docs.</p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>Kraken Package Index · Powered by Kraken <code>std/docs</code>.</span>
+    <span>Press <kbd>/</kbd> anywhere to search all symbols.</span>
+  </footer>
+</body>
+</html>
+"""
+
+/// HTML template for the zero-account `/add` Git package submission page (used in `serve` mode).
+pub const ADD_PAGE_TEMPLATE: &str = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Index a Package · Kraken Packages</title>
+  <script>
+    (() => {
+      const t = localStorage.getItem('kraken-docs-theme');
+      if (t) document.documentElement.setAttribute('data-theme', t);
+      else if (window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.setAttribute('data-theme', 'dark');
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="search-index.js" defer></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="in">
+      <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span><span>Kraken<em>packages</em></span></a>
+      <nav class="tabs" aria-label="Main navigation">
+        <a href="index.html">Directory</a>
+        <a href="/add" aria-current="page">Index a Package</a>
+      </nav>
+      <div class="tools">
+        <form class="find" id="docs-find" role="search">
+          <input type="search" placeholder="Search packages &amp; symbols..." aria-label="Search" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+          <div class="hits" id="docs-hits" hidden></div>
+        </form>
+        <button class="theme-btn" type="button" aria-label="Toggle theme"></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="hub">
+    <form class="form-card" method="post" action="/api/index">
+      <h1>Index a Kraken package</h1>
+      <p>No account or login required. Paste any public Git repository containing a valid <code>kraken.toml</code> and <code>src/</code> folder. The server fetches the repo, scans <code>///</code> comments and <code>pub</code> items, and generates static HTML docs immediately.</p>
+      {{status_banner}}
+      <div class="field">
+        <label for="repo">Git repository</label>
+        <input id="repo" name="repo" type="text" required placeholder="github.com/sturrdhq/kraken-colors" value="{{prefill_repo}}">
+      </div>
+      <div class="field">
+        <label for="category">Category</label>
+        <select id="category" name="category">
+          <option value="Database">Database</option>
+          <option value="Networking">Networking</option>
+          <option value="Security">Security</option>
+          <option value="CLI &amp; Logging">CLI &amp; Logging</option>
+          <option value="Core &amp; Time">Core &amp; Time</option>
+          <option value="Libraries" selected>Libraries</option>
+        </select>
+      </div>
+      <div>
+        <button class="btn main" type="submit">Fetch &amp; Generate Docs</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>
+"""

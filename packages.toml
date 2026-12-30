@@ -1,0 +1,57 @@
+# Kraken Package Index manifest.
+# Any public Git repository with a kraken.toml can be listed here (no account needed).
+# If `path` exists locally it is read directly; otherwise `repo` is cloned over HTTPS.
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-orm"
+path = "/Users/mac/Desktop/kraken-orm"
+category = "Database"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-pg"
+path = "/Users/mac/Desktop/kraken-pg"
+category = "Database"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-redis"
+path = "/Users/mac/Desktop/kraken-redis"
+category = "Database"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-jwt"
+path = "/Users/mac/Desktop/kraken-jwt"
+category = "Security"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-time"
+path = "/Users/mac/Desktop/kraken-time"
+category = "Core & Time"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-io"
+path = "/Users/mac/Desktop/kraken-io"
+category = "Core & Time"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-log"
+path = "/Users/mac/Desktop/kraken-log"
+category = "CLI & Logging"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-cli"
+path = "/Users/mac/Desktop/kraken-cli"
+category = "CLI & Logging"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-ws"
+path = "/Users/mac/Desktop/kraken-ws"
+category = "Networking"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-websocket"
+path = "/Users/mac/Desktop/kraken-websocket"
+category = "Networking"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-colors"
+category = "CLI & Logging"

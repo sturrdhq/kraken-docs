@@ -1,0 +1,8 @@
+dist/
+generated-md/
+.cache/
+registry.db
+*.db-journal
+*.db-wal
+*.db-shm
+kraken-docs

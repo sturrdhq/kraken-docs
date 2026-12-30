@@ -1,0 +1,389 @@
+import "std/fs"
+import { Method, Request, Status, to_bytes } from "std/http"
+import "std/json"
+import "std/path"
+
+test "parser extracts structs, fields, methods, enums, traits, impls, consts, multiline fns, and code examples" {
+    let sample = """
+/// Maximum pool size.
+pub const MAX_POOL: int = 64
+
+/// Opens a new connection.
+///
+/// ```kraken
+/// let c = try connect("localhost", 5432)
+///     // indented line inside example
+/// ```
+pub fn connect(
+    host: &str,
+    port: u16,
+) -> Client fails str {
+    let fake_braces = "{ not a block }"
+    let triple = \"\"\"
+    pub fn fake_inside_string() {}
+    \"\"\"
+    return Client(host: host.copy())
+}
+
+/// Core driver interface.
+pub trait Driver {
+    /// Runs a query.
+    fn run(&mut self, sql: &str) -> int fails str
+}
+
+/// Query result status.
+pub enum Mode {
+    /// Fast read mode.
+    Fast
+    /// Safe mode with timeout.
+    Safe(timeout_ms: int)
+
+    /// Returns true when Fast.
+    pub fn is_fast(&self) -> bool {
+        return when self { Fast { true } _ { false } }
+    }
+}
+
+/// Connected database client.
+pub struct Client {
+    /// Remote hostname.
+    pub host: str
+    /// Active mode.
+    pub mode: Mode
+    secret: str
+
+    /// Executes a SQL statement.
+    pub fn exec(&mut self, sql: &str) -> int fails str {
+        return 1
+    }
+
+    fn internal_helper(&self) {}
+}
+
+impl Driver for Client {
+    fn run(&mut self, sql: &str) -> int fails str { return 1 }
+}
+
+fn private_fn() {}
+"""
+
+    let mut m = ModuleDoc(
+        module_path: str("demo"),
+        functions: [],
+        structs: [],
+        enums: [],
+        traits: [],
+        consts: [],
+    )
+    let mut impls: [ImplLink] = []
+    parse_source_into_module(sample, "client.kr", &mut m, &mut impls)
+    attach_impls(&mut m, &impls)
+
+    assert(m.consts.len() == 1 && m.consts[0].name == "MAX_POOL")
+    assert(m.functions.len() == 1 && m.functions[0].name == "connect")
+    assert(m.functions[0].signature == "pub fn connect(host: &str, port: u16) -> Client fails str")
+    assert(m.functions[0].doc.contains("    // indented line inside example"))
+
+    assert(m.traits.len() == 1 && m.traits[0].name == "Driver")
+    assert(m.traits[0].methods.len() == 1 && m.traits[0].methods[0].name == "run")
+
+    assert(m.enums.len() == 1 && m.enums[0].name == "Mode")
+    assert(m.enums[0].variants.len() == 2)
+    assert(m.enums[0].variants[0].name == "Fast" && m.enums[0].variants[0].payload.is_empty())
+    assert(
+        m.enums[0].variants[1].name == "Safe" &&
+            m.enums[0].variants[1].payload == "(timeout_ms: int)",
+    )
+    assert(m.enums[0].methods.len() == 1 && m.enums[0].methods[0].name == "is_fast")
+
+    assert(m.structs.len() == 1 && m.structs[0].name == "Client")
+    assert(m.structs[0].fields.len() == 2)
+    assert(m.structs[0].fields[0].name == "host" && m.structs[0].fields[1].name == "mode")
+    assert(m.structs[0].methods.len() == 1 && m.structs[0].methods[0].name == "exec")
+    assert(m.structs[0].impl_traits == ["Driver"])
+}
+
+test "normalize_repo_url accepts clean Git URLs and blocks injection or local schemes" {
+    let ok1 = normalize_repo_url("github.com/sturrdhq/kraken-orm") else err {
+        assert(false, f"unexpected error: {err}")
+        return
+    }
+    assert(ok1.display_repo == "github.com/sturrdhq/kraken-orm")
+    assert(ok1.clone_url == "https://github.com/sturrdhq/kraken-orm.git")
+
+    let ok2 = normalize_repo_url("https://github.com/sturrdhq/kraken-colors.git/") else err {
+        assert(false, f"unexpected error: {err}")
+        return
+    }
+    assert(ok2.display_repo == "github.com/sturrdhq/kraken-colors")
+
+    let bad_inputs = [
+        "", "--upload-pack=evil", "file:///etc/passwd", "ssh://git@github.com/a/b",
+        "git@github.com:a/b.git", "ext::sh -c id", "github.com/a/../../etc",
+        "github.com/a/b;rm -rf /", "localhost/onlytwo",
+    ]
+    for bad in &bad_inputs {
+        let rejected = normalize_repo_url(bad) else _ {
+            NormalizedRepo(
+                display_repo: str("NOPE"),
+                clone_url: str(""),
+                web_url: str(""),
+                cache_slug: str(""),
+            )
+        }
+        assert(rejected.display_repo == "NOPE", f"expected rejection for '{bad}'")
+    }
+}
+
+test "end-to-end static HTML site build and clickable type cross-references" {
+    let root = fs.make_temp_dir() else err {
+        assert(false, f"temp dir failed: {err}")
+        return
+    }
+    let pkg_dir = path.join(&root, "sample_pkg")
+    let sub_dir = path.join(&pkg_dir, "src/extra")
+    let out_dir = path.join(&root, "dist")
+    let md_dir = path.join(&root, "md")
+    let cache_dir = path.join(&root, "cache")
+
+    fs.mkdir_all(&sub_dir) else _ {
+        assert(false)
+        return
+    }
+    fs.write_file(
+        &path.join(&pkg_dir, "kraken.toml"),
+        "[package]\nname = \"sample\"\nversion = \"1.2.3\"\nkraken = \"0.7\"\n",
+    ) else _ {
+        assert(false)
+        return
+    }
+    fs.write_file(
+        &path.join(&pkg_dir, "README.md"),
+        "# sample\n\nA friendly sample Kraken library.\n\n## Quick start\n\n```kraken\nimport \"sample\"\nlet c = sample.open(\"demo\")\n```\n",
+    ) else _ {
+        assert(false)
+        return
+    }
+    fs.write_file(&path.join(&pkg_dir, "src/lib.kr"), """
+/// Opens a `Widget` by name.
+///
+/// ```kraken
+/// let w = sample.open("box")
+/// ```
+pub fn open(name: &str) -> Widget {
+    return Widget(name: name.copy())
+}
+
+/// A simple widget.
+pub struct Widget {
+    /// Display name.
+    pub name: str
+
+    /// Returns the widget label.
+    pub fn label(&self) -> str { return self.name.copy() }
+}
+""") else _ {
+        assert(false)
+        return
+    }
+    fs.write_file(
+        &path.join(&sub_dir, "helper.kr"),
+        "/// Extra helper function.\npub fn ping() -> int { return 1 }\n",
+    ) else _ {
+        assert(false)
+        return
+    }
+
+    let src = PackageSource(
+        repo: str("github.com/sturrdhq/kraken-sample"),
+        local_path: pkg_dir.copy(),
+        category: str("Core & Time"),
+        summary_override: str(""),
+    )
+    let report = build_site_from_sources(&[src], &out_dir, &md_dir, &cache_dir, false) else err {
+        fs.remove_all(&root) else _ {}
+        assert(false, f"build failed: {err}")
+        return
+    }
+
+    assert(report.packages.len() == 1)
+    assert(report.total_items == 4)
+    assert(report.documented_items == 4)
+    assert(report.example_count >= 2)
+    assert(fs.is_file(&path.join(&out_dir, "index.html")))
+    assert(fs.is_file(&path.join(&out_dir, "sample.html")))
+    assert(fs.is_file(&path.join(&out_dir, "search-index.json")))
+    assert(fs.is_file(&path.join(&out_dir, "search-index.js")))
+    assert(fs.is_file(&path.join(&out_dir, "assets/site.css")))
+    assert(fs.is_file(&path.join(&md_dir, "SUMMARY.md")))
+
+    let page_html = fs.read_file(&path.join(&out_dir, "sample.html")) else ""
+    // Clickable reference link for `Widget` inside `open`'s API signature!
+    assert(page_html.contains("<a class=\"ref y\" href=\"#widget\">Widget</a>"))
+    // Clickable reference link for `sample.open` inside the example code!
+    assert(page_html.contains("href=\"#open\""))
+    // Install command bar
+    assert(page_html.contains("kraken add github.com/sturrdhq/kraken-sample"))
+    // Submodule function included
+    assert(page_html.contains("extra.ping"))
+
+    let home_html = fs.read_file(&path.join(&out_dir, "index.html")) else ""
+    assert(home_html.contains("sample.html") && home_html.contains("v1.2.3"))
+
+    fs.remove_all(&root) else _ {}
+}
+
+test "zero-account registry server indexes packages via HTTP, serves docs, and blocks unsafe paths" {
+    let root = fs.make_temp_dir() else err {
+        assert(false, f"temp dir failed: {err}")
+        return
+    }
+    let pkg1 = path.join(&root, "pkg1")
+    let pkg2 = path.join(&root, "pkg2")
+    let out_dir = path.join(&root, "dist")
+    let md_dir = path.join(&root, "md")
+    let cache_dir = path.join(&root, "cache")
+    let db_path = path.join(&root, "reg.db")
+    let manifest = path.join(&root, "packages.toml")
+
+    fs.mkdir_all(&path.join(&pkg1, "src")) else _ {
+        assert(false)
+        return
+    }
+    fs.write_file(
+        &path.join(&pkg1, "kraken.toml"),
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n",
+    ) else _ {
+        assert(false)
+        return
+    }
+    fs.write_file(
+        &path.join(&pkg1, "src/a.kr"),
+        "/// Alpha hello.\npub fn hello() -> int { return 1 }\n",
+    ) else _ {
+        assert(false)
+        return
+    }
+
+    fs.mkdir_all(&path.join(&pkg2, "src")) else _ {
+        assert(false)
+        return
+    }
+    fs.write_file(
+        &path.join(&pkg2, "kraken.toml"),
+        "[package]\nname = \"beta\"\nversion = \"0.4.0\"\n",
+    ) else _ {
+        assert(false)
+        return
+    }
+    fs.write_file(
+        &path.join(&pkg2, "src/b.kr"),
+        "/// Beta world.\npub fn world() -> int { return 2 }\n",
+    ) else _ {
+        assert(false)
+        return
+    }
+
+    fs.write_file(
+        &manifest,
+        &f"[[package]]\npath = \"{pkg1}\"\ncategory = \"Libraries\"\n",
+    ) else _ {
+        assert(false)
+        return
+    }
+
+    let state = init_registry(&db_path, &manifest, &out_dir, &md_dir, &cache_dir, true) else err {
+        fs.remove_all(&root) else _ {}
+        assert(false, f"init_registry failed: {err}")
+        return
+    }
+    let server = build_registry_server(state) else err {
+        fs.remove_all(&root) else _ {}
+        assert(false, f"build_registry_server failed: {err}")
+        return
+    }
+
+    // 1. GET / serves generated home page with alpha
+    let mut r_home = Request.new(Method.Get, "/") else _ {
+        assert(false)
+        return
+    }
+    let res_home = server.handle(&mut r_home)
+    assert(res_home.status == Status.Ok)
+    let home_body = str.from_utf8(res_home.body.bytes()) else ""
+    assert(home_body.contains("alpha.html"))
+
+    // 2. GET /add renders zero-account submission form
+    let mut r_add = Request.new(Method.Get, "/add") else _ {
+        assert(false)
+        return
+    }
+    assert(server.handle(&mut r_add).status == Status.Ok)
+
+    // 3. POST /api/index dynamically indexes pkg2 (zero account!) and generates beta.html
+    let mut r_idx = Request.new(Method.Post, "/api/index") else _ {
+        assert(false)
+        return
+    }
+    r_idx.headers.set("content-type", "application/json") else _ {}
+    r_idx.body = to_bytes(&f"{{\"repo\":\"{pkg2}\",\"category\":\"Networking\"}}")
+    let res_idx = server.handle(&mut r_idx)
+    assert(res_idx.status == Status.Ok)
+    let idx_body = str.from_utf8(res_idx.body.bytes()) else ""
+    assert(
+        idx_body.contains("\"name\":\"beta\"") && idx_body.contains("\"docs_url\":\"/beta.html\""),
+    )
+
+    // 4. GET /beta.html serves the newly generated static HTML docs
+    let mut r_beta = Request.new(Method.Get, "/beta.html") else _ {
+        assert(false)
+        return
+    }
+    let res_beta = server.handle(&mut r_beta)
+    assert(res_beta.status == Status.Ok)
+    let beta_html = str.from_utf8(res_beta.body.bytes()) else ""
+    assert(beta_html.contains("Beta world."))
+
+    // 5. GET /api/packages returns both alpha and beta
+    let mut r_list = Request.new(Method.Get, "/api/packages") else _ {
+        assert(false)
+        return
+    }
+    let res_list = server.handle(&mut r_list)
+    assert(res_list.status == Status.Ok)
+    let list_json = str.from_utf8(res_list.body.bytes()) else ""
+    let pkgs: [PackageSummaryJson] = json.parse[[PackageSummaryJson]](&list_json) else _ {
+        assert(false, "invalid packages JSON")
+        return
+    }
+    assert(pkgs.len() == 2)
+
+    // 6. GET /api/search?q=world finds beta.world
+    let mut r_search = Request.new(Method.Get, "/api/search?q=world") else _ {
+        assert(false)
+        return
+    }
+    let res_search = server.handle(&mut r_search)
+    assert(res_search.status == Status.Ok)
+    let search_body = str.from_utf8(res_search.body.bytes()) else ""
+    assert(search_body.contains("beta.world"))
+
+    // 7. POST /api/index rejects unsafe file:// URL
+    let mut r_bad = Request.new(Method.Post, "/api/index") else _ {
+        assert(false)
+        return
+    }
+    r_bad.headers.set("content-type", "application/json") else _ {}
+    r_bad.body = to_bytes("{\"repo\":\"file:///etc/passwd\"}")
+    assert(server.handle(&mut r_bad).status == Status.BadRequest)
+
+    // 8. GET path traversal is blocked
+    let mut r_trav = Request.new(Method.Get, "/..%2F..%2Fetc%2Fpasswd") else _ {
+        assert(false)
+        return
+    }
+    let res_trav = server.handle(&mut r_trav)
+    assert(res_trav.status == Status.Forbidden || res_trav.status == Status.NotFound)
+
+    fs.remove_all(&root) else _ {}
+}

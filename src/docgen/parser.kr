@@ -1,0 +1,1216 @@
+import "std/fs"
+import "std/path"
+import "std/toml"
+
+/// Parses `packages.toml` into an ordered list of package sources.
+pub fn load_manifest(manifest_path: &str) -> [PackageSource] fails str {
+    let raw = fs.read_file(manifest_path) else err {
+        fail f"could not read manifest '{manifest_path}': {err}"
+    }
+    let table = toml.parse(&raw) else err {
+        fail f"invalid TOML in '{manifest_path}': {err.to_text()}"
+    }
+    let arr_val = table.get("package") else {
+        return []
+    }
+    let arr = arr_val.as_array() else {
+        fail str("`package` in manifest must be an array of tables ([[package]])")
+    }
+
+    let mut out: [PackageSource] = []
+    for item in arr {
+        let tbl = item.as_table() else { continue }
+        let repo = tbl_str(tbl, "repo")
+        let local_path = tbl_str(tbl, "path")
+        let category = tbl_str(tbl, "category")
+        let summary_override = tbl_str(tbl, "summary")
+        if repo.is_empty() && local_path.is_empty() {
+            continue
+        }
+        out.push(PackageSource(
+            repo: repo,
+            local_path: local_path,
+            category: category.is_empty() ? str("Libraries") : category,
+            summary_override: summary_override,
+        ))
+    }
+    return out
+}
+
+/// Parses an entire Kraken package directory (`kraken.toml`, `README.md`, and `src/**/*.kr`).
+pub fn parse_package(
+    dir: &str,
+    repo: &str,
+    category: &str,
+    summary_override: &str,
+) -> PackageDoc fails str {
+    let toml_path = path.join(dir, "kraken.toml")
+    let raw_toml = fs.read_file(&toml_path) else err {
+        fail f"missing or unreadable '{toml_path}': {err}"
+    }
+    let cfg = toml.parse(&raw_toml) else err {
+        fail f"invalid kraken.toml in '{dir}': {err.to_text()}"
+    }
+    let pkg_val = cfg.get("package") else {
+        fail f"'{toml_path}' is missing a [package] section"
+    }
+    let pkg_tbl = pkg_val.as_table() else {
+        fail f"'{toml_path}': [package] must be a table"
+    }
+
+    let name = tbl_str(pkg_tbl, "name")
+    if name.is_empty() {
+        fail f"'{toml_path}': [package].name is required"
+    }
+    let version = tbl_str(pkg_tbl, "version")
+    let kraken_req = tbl_str(pkg_tbl, "kraken")
+
+    let mut dependencies: [str] = []
+    if let dep_val = cfg.get("dependencies") {
+        if let dep_tbl = dep_val.as_table() {
+            for entry in dep_tbl.list() {
+                dependencies.push(format_dep_entry(&entry.name, &entry.value))
+            }
+        }
+    }
+
+    let readme_path = path.join(dir, "README.md")
+    let readme_md = fs.read_file(&readme_path) else _ { str("") }
+
+    let summary = if !summary_override.is_empty() {
+        summary_override.copy()
+    } else {
+        extract_readme_summary(&readme_md, &name)
+    }
+
+    let src_dir = path.join(dir, "src")
+    if !fs.is_dir(&src_dir) {
+        fail f"package '{name}' at '{dir}' has no src/ directory"
+    }
+
+    let mut modules: [ModuleDoc] = []
+    try collect_module_dir(&src_dir, &name, &mut modules)
+
+    let mut total_items = 0
+    let mut documented_items = 0
+    let mut example_count = count_code_blocks(&readme_md)
+
+    for m in &modules {
+        for f in &m.functions {
+            total_items += 1
+            if !f.doc.trim().is_empty() {
+                documented_items += 1
+            }
+            example_count += count_code_blocks(&f.doc)
+        }
+        for s in &m.structs {
+            total_items += 1
+            if !s.doc.trim().is_empty() {
+                documented_items += 1
+            }
+            example_count += count_code_blocks(&s.doc)
+            for meth in &s.methods {
+                total_items += 1
+                if !meth.doc.trim().is_empty() {
+                    documented_items += 1
+                }
+                example_count += count_code_blocks(&meth.doc)
+            }
+        }
+        for e in &m.enums {
+            total_items += 1
+            if !e.doc.trim().is_empty() {
+                documented_items += 1
+            }
+            example_count += count_code_blocks(&e.doc)
+            for meth in &e.methods {
+                total_items += 1
+                if !meth.doc.trim().is_empty() {
+                    documented_items += 1
+                }
+                example_count += count_code_blocks(&meth.doc)
+            }
+        }
+        for t in &m.traits {
+            total_items += 1
+            if !t.doc.trim().is_empty() {
+                documented_items += 1
+            }
+            example_count += count_code_blocks(&t.doc)
+            for meth in &t.methods {
+                total_items += 1
+                if !meth.doc.trim().is_empty() {
+                    documented_items += 1
+                }
+                example_count += count_code_blocks(&meth.doc)
+            }
+        }
+        for c in &m.consts {
+            total_items += 1
+            if !c.doc.trim().is_empty() {
+                documented_items += 1
+            }
+            example_count += count_code_blocks(&c.doc)
+        }
+    }
+
+    return PackageDoc(
+        name: name.copy(),
+        slug: make_page_slug(&name),
+        version: version.is_empty() ? str("0.1.0") : version,
+        kraken_req: kraken_req,
+        repo: repo.copy(),
+        category: category.is_empty() ? str("Libraries") : category.copy(),
+        summary: summary,
+        readme_md: readme_md,
+        dependencies: dependencies,
+        modules: modules,
+        total_items: total_items,
+        documented_items: documented_items,
+        example_count: example_count,
+        source_dir: dir.copy(),
+    )
+}
+
+fn collect_module_dir(dir: &str, module_path: &str, out: &mut [ModuleDoc]) fails str {
+    let entries = fs.list_dir(dir) else err {
+        fail f"could not read directory '{dir}': {err}"
+    }
+    let sorted = sort_strings(&entries)
+
+    let mut kr_files: [str] = []
+    let mut subdirs: [str] = []
+    for entry in &sorted {
+        if entry.starts_with(".") {
+            continue
+        }
+        let full = path.join(dir, entry)
+        if fs.is_dir(&full) {
+            subdirs.push(entry.copy())
+        } else if entry.ends_with(".kr") {
+            kr_files.push(entry.copy())
+        }
+    }
+
+    if !kr_files.is_empty() {
+        let mut mod_doc = ModuleDoc(
+            module_path: module_path.copy(),
+            functions: [],
+            structs: [],
+            enums: [],
+            traits: [],
+            consts: [],
+        )
+        let mut impls: [ImplLink] = []
+        for file_name in &kr_files {
+            let full = path.join(dir, file_name)
+            let source = fs.read_file(&full) else err {
+                fail f"could not read '{full}': {err}"
+            }
+            parse_source_into_module(&source, file_name, &mut mod_doc, &mut impls)
+        }
+        attach_impls(&mut mod_doc, &impls)
+        out.push(mod_doc)
+    }
+
+    for sub in &subdirs {
+        let full = path.join(dir, sub)
+        let sub_mod = f"{module_path}/{sub}"
+        try collect_module_dir(&full, &sub_mod, out)
+    }
+}
+
+/// Parses one Kraken `.kr` source file and appends all public items into `mod_doc`.
+pub fn parse_source_into_module(
+    source: &str,
+    file_name: &str,
+    mod_doc: &mut ModuleDoc,
+    impls: &mut [ImplLink],
+) {
+    let lines = source.lines()
+    let mut i = 0usize
+    let mut depth = 0
+    let mut in_block_comment = false
+    let mut in_triple_str = false
+
+    let mut doc_lines: [str] = []
+    // Active container at depth 1: 0 = none, 1 = struct, 2 = enum, 3 = trait
+    let mut container_kind = 0
+    let mut container_idx = 0usize
+
+    while i < lines.len() {
+        let raw_line = lines[i]
+        let trimmed = raw_line.trim()
+
+        if in_block_comment || in_triple_str {
+            depth += scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+            if depth <= 0 {
+                depth = 0
+                container_kind = 0
+            }
+            i += 1
+            continue
+        }
+
+        // Collect `///` doc comments at top-level or container-body level.
+        if (depth == 0 || (depth == 1 && container_kind > 0)) && trimmed.starts_with("///") {
+            let body = strip_doc_prefix(trimmed)
+            doc_lines.push(body)
+            i += 1
+            continue
+        }
+
+        // Blank lines or regular `//` comments clear buffered doc comments only on blank lines
+        // or non-doc comments; allow one regular comment inside a doc block only if it stops it.
+        if trimmed.is_empty() {
+            doc_lines.clear()
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("//") {
+            doc_lines.clear()
+            i += 1
+            continue
+        }
+
+        if depth == 0 {
+            if trimmed.starts_with("pub const ") {
+                let doc = join_doc(&doc_lines)
+                doc_lines.clear()
+                let decl_line = (i as int) + 1
+                let sig = clean_const_signature(trimmed)
+                let name = extract_ident_after(trimmed, "pub const ")
+                if !name.is_empty() {
+                    mod_doc.consts.push(ConstDoc(
+                        name: name,
+                        signature: sig,
+                        doc: doc,
+                        source_file: file_name.copy(),
+                        line: decl_line,
+                    ))
+                }
+                depth += scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+                i += 1
+                continue
+            }
+
+            if trimmed.starts_with("pub struct ") {
+                let doc = join_doc(&doc_lines)
+                doc_lines.clear()
+                let decl_line = (i as int) + 1
+                let name = extract_ident_after(trimmed, "pub struct ")
+                let sig = extract_header_before_brace(trimmed)
+                let delta = scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+                depth += delta
+                if !name.is_empty() {
+                    mod_doc.structs.push(StructDoc(
+                        name: name,
+                        signature: sig,
+                        doc: doc,
+                        fields: [],
+                        methods: [],
+                        impl_traits: [],
+                        source_file: file_name.copy(),
+                        line: decl_line,
+                    ))
+                    if depth == 1 {
+                        container_kind = 1
+                        container_idx = mod_doc.structs.len() - 1
+                    }
+                }
+                i += 1
+                continue
+            }
+
+            if trimmed.starts_with("pub enum ") {
+                let doc = join_doc(&doc_lines)
+                doc_lines.clear()
+                let decl_line = (i as int) + 1
+                let name = extract_ident_after(trimmed, "pub enum ")
+                let sig = extract_header_before_brace(trimmed)
+                let delta = scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+                depth += delta
+                if !name.is_empty() {
+                    mod_doc.enums.push(EnumDoc(
+                        name: name,
+                        signature: sig,
+                        doc: doc,
+                        variants: [],
+                        methods: [],
+                        impl_traits: [],
+                        source_file: file_name.copy(),
+                        line: decl_line,
+                    ))
+                    // Handle single-line enum like `pub enum Left { Nothing, Less, Same }`
+                    if depth == 0 {
+                        parse_inline_enum_variants(
+                            trimmed,
+                            &mut mod_doc.enums[mod_doc.enums.len() - 1],
+                        )
+                    } else if depth == 1 {
+                        container_kind = 2
+                        container_idx = mod_doc.enums.len() - 1
+                    }
+                }
+                i += 1
+                continue
+            }
+
+            if trimmed.starts_with("pub trait ") {
+                let doc = join_doc(&doc_lines)
+                doc_lines.clear()
+                let decl_line = (i as int) + 1
+                let name = extract_ident_after(trimmed, "pub trait ")
+                let sig = extract_header_before_brace(trimmed)
+                let delta = scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+                depth += delta
+                if !name.is_empty() {
+                    mod_doc.traits.push(TraitDoc(
+                        name: name,
+                        signature: sig,
+                        doc: doc,
+                        methods: [],
+                        source_file: file_name.copy(),
+                        line: decl_line,
+                    ))
+                    if depth == 1 {
+                        container_kind = 3
+                        container_idx = mod_doc.traits.len() - 1
+                    }
+                }
+                i += 1
+                continue
+            }
+
+            if trimmed.starts_with("pub fn ") {
+                let doc = join_doc(&doc_lines)
+                doc_lines.clear()
+                let decl_line = (i as int) + 1
+                let mut sig_buf = str("")
+                let end_i = collect_fn_signature(
+                    &lines,
+                    i,
+                    &mut sig_buf,
+                    &mut depth,
+                    &mut in_block_comment,
+                    &mut in_triple_str,
+                )
+                let name = extract_ident_after(&sig_buf, "pub fn ")
+                if !name.is_empty() {
+                    mod_doc.functions.push(FnDoc(
+                        name: name,
+                        signature: normalize_signature(&sig_buf),
+                        doc: doc,
+                        source_file: file_name.copy(),
+                        line: decl_line,
+                        is_method: false,
+                    ))
+                }
+                i = end_i + 1
+                continue
+            }
+
+            if trimmed.starts_with("impl ") {
+                doc_lines.clear()
+                if let link = parse_impl_header(trimmed) {
+                    impls.push(link)
+                }
+                depth += scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+                i += 1
+                continue
+            }
+
+            // Any other top-level line (private fn/struct/enum/test/import)
+            doc_lines.clear()
+            depth += scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+            if depth < 0 {
+                depth = 0
+            }
+            i += 1
+            continue
+        }
+
+        // Inside a pub struct / enum / trait at depth == 1
+        if depth == 1 && container_kind > 0 {
+            if trimmed == "}" {
+                doc_lines.clear()
+                depth = 0
+                container_kind = 0
+                i += 1
+                continue
+            }
+
+            if container_kind == 1 {
+                // Struct body
+                if trimmed.starts_with("pub fn ") {
+                    let doc = join_doc(&doc_lines)
+                    doc_lines.clear()
+                    let decl_line = (i as int) + 1
+                    let mut sig_buf = str("")
+                    let end_i = collect_fn_signature(
+                        &lines,
+                        i,
+                        &mut sig_buf,
+                        &mut depth,
+                        &mut in_block_comment,
+                        &mut in_triple_str,
+                    )
+                    let name = extract_ident_after(&sig_buf, "pub fn ")
+                    if !name.is_empty() {
+                        mod_doc.structs[container_idx].methods.push(FnDoc(
+                            name: name,
+                            signature: normalize_signature(&sig_buf),
+                            doc: doc,
+                            source_file: file_name.copy(),
+                            line: decl_line,
+                            is_method: true,
+                        ))
+                    }
+                    if depth <= 0 {
+                        depth = 0
+                        container_kind = 0
+                    }
+                    i = end_i + 1
+                    continue
+                }
+
+                if trimmed.starts_with("pub ") && !trimmed.starts_with("pub fn ") {
+                    let doc = join_doc(&doc_lines)
+                    doc_lines.clear()
+                    if let field = parse_struct_field(trimmed, doc) {
+                        mod_doc.structs[container_idx].fields.push(field)
+                    }
+                    depth += scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+                    if depth <= 0 {
+                        depth = 0
+                        container_kind = 0
+                    }
+                    i += 1
+                    continue
+                }
+            } else if container_kind == 2 {
+                // Enum body
+                if trimmed.starts_with("pub fn ") {
+                    let doc = join_doc(&doc_lines)
+                    doc_lines.clear()
+                    let decl_line = (i as int) + 1
+                    let mut sig_buf = str("")
+                    let end_i = collect_fn_signature(
+                        &lines,
+                        i,
+                        &mut sig_buf,
+                        &mut depth,
+                        &mut in_block_comment,
+                        &mut in_triple_str,
+                    )
+                    let name = extract_ident_after(&sig_buf, "pub fn ")
+                    if !name.is_empty() {
+                        mod_doc.enums[container_idx].methods.push(FnDoc(
+                            name: name,
+                            signature: normalize_signature(&sig_buf),
+                            doc: doc,
+                            source_file: file_name.copy(),
+                            line: decl_line,
+                            is_method: true,
+                        ))
+                    }
+                    if depth <= 0 {
+                        depth = 0
+                        container_kind = 0
+                    }
+                    i = end_i + 1
+                    continue
+                }
+
+                if !trimmed.starts_with("fn ") &&
+                    !trimmed.starts_with("auto fn ") &&
+                    is_upper_ident_start(trimmed)
+                {
+                    let doc = join_doc(&doc_lines)
+                    doc_lines.clear()
+                    if let variant = parse_enum_variant(trimmed, doc) {
+                        mod_doc.enums[container_idx].variants.push(variant)
+                    }
+                    depth += scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+                    if depth <= 0 {
+                        depth = 0
+                        container_kind = 0
+                    }
+                    i += 1
+                    continue
+                }
+            } else if container_kind == 3 {
+                // Trait body (methods start with `fn ` or `pub fn `)
+                if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") {
+                    let doc = join_doc(&doc_lines)
+                    doc_lines.clear()
+                    let decl_line = (i as int) + 1
+                    let mut sig_buf = str("")
+                    let end_i = collect_trait_fn_signature(
+                        &lines,
+                        i,
+                        &mut sig_buf,
+                        &mut depth,
+                        &mut in_block_comment,
+                        &mut in_triple_str,
+                    )
+                    let prefix = sig_buf.trim().starts_with("pub fn ") ? "pub fn " : "fn "
+                    let name = extract_ident_after(sig_buf.trim(), prefix)
+                    if !name.is_empty() {
+                        mod_doc.traits[container_idx].methods.push(FnDoc(
+                            name: name,
+                            signature: normalize_signature(&sig_buf),
+                            doc: doc,
+                            source_file: file_name.copy(),
+                            line: decl_line,
+                            is_method: true,
+                        ))
+                    }
+                    if depth <= 0 {
+                        depth = 0
+                        container_kind = 0
+                    }
+                    i = end_i + 1
+                    continue
+                }
+            }
+
+            doc_lines.clear()
+            depth += scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+            if depth <= 0 {
+                depth = 0
+                container_kind = 0
+            }
+            i += 1
+            continue
+        }
+
+        // Inside nested bodies (depth >= 2 or private containers)
+        doc_lines.clear()
+        depth += scan_line_braces(raw_line, &mut in_block_comment, &mut in_triple_str)
+        if depth <= 0 {
+            depth = 0
+            container_kind = 0
+        }
+        i += 1
+    }
+}
+
+fn attach_impls(mod_doc: &mut ModuleDoc, impls: &[ImplLink]) {
+    for link in impls {
+        let mut s_idx = 0usize
+        while s_idx < mod_doc.structs.len() {
+            if mod_doc.structs[s_idx].name == link.target_name {
+                if !contains_str(&mod_doc.structs[s_idx].impl_traits, &link.trait_name) {
+                    mod_doc.structs[s_idx].impl_traits.push(link.trait_name.copy())
+                }
+            }
+            s_idx += 1
+        }
+        let mut e_idx = 0usize
+        while e_idx < mod_doc.enums.len() {
+            if mod_doc.enums[e_idx].name == link.target_name {
+                if !contains_str(&mod_doc.enums[e_idx].impl_traits, &link.trait_name) {
+                    mod_doc.enums[e_idx].impl_traits.push(link.trait_name.copy())
+                }
+            }
+            e_idx += 1
+        }
+    }
+}
+
+fn collect_fn_signature(
+    lines: &[&str],
+    start: usize,
+    sig_out: &mut str,
+    depth: &mut int,
+    in_block_comment: &mut bool,
+    in_triple_str: &mut bool,
+) -> usize {
+    let mut i = start
+    while i < lines.len() {
+        let line = lines[i]
+        let before_brace = cut_at_code_brace(line)
+        if !sig_out.is_empty() {
+            sig_out.push(' ')
+        }
+        sig_out.push_str(before_brace.trim())
+
+        let has_brace = has_code_open_brace(line)
+        *depth += scan_line_braces(line, in_block_comment, in_triple_str)
+        if has_brace {
+            return i
+        }
+        i += 1
+    }
+    return lines.len() - 1
+}
+
+fn collect_trait_fn_signature(
+    lines: &[&str],
+    start: usize,
+    sig_out: &mut str,
+    depth: &mut int,
+    in_block_comment: &mut bool,
+    in_triple_str: &mut bool,
+) -> usize {
+    let mut i = start
+    let mut paren_depth = 0
+    while i < lines.len() {
+        let line = lines[i]
+        let before_brace = cut_at_code_brace(line)
+        if !sig_out.is_empty() {
+            sig_out.push(' ')
+        }
+        sig_out.push_str(before_brace.trim())
+
+        let has_brace = has_code_open_brace(line)
+        paren_depth += count_code_parens(before_brace)
+        *depth += scan_line_braces(line, in_block_comment, in_triple_str)
+
+        if has_brace || paren_depth <= 0 {
+            return i
+        }
+        i += 1
+    }
+    return lines.len() - 1
+}
+
+fn parse_struct_field(trimmed: &str, doc: str) -> FieldDoc? {
+    let rest = trimmed.strip_prefix("pub ") else { return none }
+    let colon = rest.find(":") else { return none }
+    let name = (rest.slice(0, colon) else "").trim()
+    let raw_ty = (rest.slice(colon + 1, rest.len()) else "").trim()
+    let ty = strip_trailing_comment(raw_ty)
+    if name.is_empty() || ty.is_empty() {
+        return none
+    }
+    return FieldDoc(name: name.copy(), ty: ty, doc: doc)
+}
+
+fn parse_enum_variant(trimmed: &str, doc: str) -> VariantDoc? {
+    let clean = strip_trailing_comment(trimmed)
+    let clean = clean.trim().strip_suffix(",") else clean.trim()
+    if clean.is_empty() {
+        return none
+    }
+    if let open = clean.find("(") {
+        let name = (clean.slice(0, open) else "").trim()
+        let payload = (clean.slice(open, clean.len()) else "").trim()
+        if name.is_empty() {
+            return none
+        }
+        return VariantDoc(name: name.copy(), payload: payload.copy(), doc: doc)
+    }
+    return VariantDoc(name: clean.copy(), payload: str(""), doc: doc)
+}
+
+fn parse_inline_enum_variants(trimmed: &str, enum_doc: &mut EnumDoc) {
+    let open = trimmed.find("{") else { return }
+    let bytes = trimmed.bytes()
+    let mut close = 0usize
+    let mut idx = bytes.len()
+    while idx > 0 {
+        idx -= 1
+        if bytes[idx] == '}' {
+            close = idx
+            break
+        }
+    }
+    if close <= open + 1 {
+        return
+    }
+    let body = trimmed.slice(open + 1, close) else { return }
+    for part in body.split(",") {
+        let p = part.trim()
+        if let v = parse_enum_variant(p, str("")) {
+            enum_doc.variants.push(v)
+        }
+    }
+}
+
+fn parse_impl_header(trimmed: &str) -> ImplLink? {
+    let rest = trimmed.strip_prefix("impl ") else { return none }
+    let for_pos = rest.find(" for ") else { return none }
+    let trait_raw = (rest.slice(0, for_pos) else "").trim()
+    let target_raw = (rest.slice(for_pos + 5, rest.len()) else "").trim()
+    let trait_name = take_ident(trait_raw)
+    let target_name = take_ident(target_raw)
+    if trait_name.is_empty() || target_name.is_empty() {
+        return none
+    }
+    return ImplLink(trait_name: trait_name, target_name: target_name)
+}
+
+fn clean_const_signature(trimmed: &str) -> str {
+    let clean = strip_trailing_comment(trimmed)
+    if clean.len() <= 80 && !clean.contains("\"\"\"") {
+        return clean
+    }
+    if let eq = clean.find("=") {
+        return (clean.slice(0, eq) else &clean).trim().copy()
+    }
+    return clean
+}
+
+fn extract_header_before_brace(trimmed: &str) -> str {
+    let before = cut_at_code_brace(trimmed).trim()
+    return strip_trailing_comment(before)
+}
+
+fn normalize_signature(raw: &str) -> str {
+    let clean = strip_trailing_comment(raw)
+    let mut out = str("")
+    let mut prev_space = false
+    let bytes = clean.bytes()
+    let mut i = 0usize
+    while i < bytes.len() {
+        let b = bytes[i]
+        let is_ws = b == ' ' || b == '\t' || b == '\n' || b == '\r'
+        if is_ws {
+            if !prev_space && !out.is_empty() {
+                out.push(' ')
+                prev_space = true
+            }
+        } else {
+            out.push(b as char)
+            prev_space = false
+        }
+        i += 1
+    }
+    let out = out.replace("( ", "(").replace(" )", ")").replace(" ,", ",").replace(",)", ")")
+    return out.trim().copy()
+}
+
+fn strip_doc_prefix(trimmed: &str) -> str {
+    let rest = trimmed.strip_prefix("///") else { return str("") }
+    if let after_space = rest.strip_prefix(" ") {
+        return after_space.copy()
+    }
+    return rest.copy()
+}
+
+fn join_doc(lines: &[str]) -> str {
+    if lines.is_empty() {
+        return str("")
+    }
+    let mut out = str("")
+    let mut i = 0usize
+    while i < lines.len() {
+        if i > 0 {
+            out.push('\n')
+        }
+        out.push_str(&lines[i])
+        i += 1
+    }
+    return out
+}
+
+fn extract_ident_after(text: &str, prefix: &str) -> str {
+    let rest = text.strip_prefix(prefix) else { return str("") }
+    return take_ident(rest.trim())
+}
+
+fn take_ident(text: &str) -> str {
+    let bytes = text.bytes()
+    let mut end = 0usize
+    while end < bytes.len() {
+        let b = bytes[end]
+        let ok = (b >= 'a' && b <= 'z') ||
+            (b >= 'A' && b <= 'Z') ||
+            (b >= '0' && b <= '9') ||
+            b == '_'
+        if !ok {
+            break
+        }
+        end += 1
+    }
+    return (text.slice(0, end) else "").copy()
+}
+
+fn is_upper_ident_start(text: &str) -> bool {
+    let bytes = text.bytes()
+    if bytes.is_empty() {
+        return false
+    }
+    return bytes[0] >= 'A' && bytes[0] <= 'Z'
+}
+
+fn strip_trailing_comment(text: &str) -> str {
+    let bytes = text.bytes()
+    let mut in_str = false
+    let mut in_char = false
+    let mut i = 0usize
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_str {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '"' {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if in_char {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '\'' {
+                in_char = false
+            }
+            i += 1
+            continue
+        }
+        if b == '"' {
+            in_str = true
+        } else if b == '\'' {
+            in_char = true
+        } else if b == '/' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
+            return (text.slice(0, i) else text).trim().copy()
+        }
+        i += 1
+    }
+    return text.trim().copy()
+}
+
+fn cut_at_code_brace(line: &str) -> &str from line {
+    let bytes = line.bytes()
+    let mut in_str = false
+    let mut in_char = false
+    let mut i = 0usize
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_str {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '"' {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if in_char {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '\'' {
+                in_char = false
+            }
+            i += 1
+            continue
+        }
+        if b == '"' {
+            in_str = true
+        } else if b == '\'' {
+            in_char = true
+        } else if b == '/' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
+            return line.slice(0, i) else line
+        } else if b == '{' {
+            return line.slice(0, i) else line
+        }
+        i += 1
+    }
+    return line
+}
+
+fn has_code_open_brace(line: &str) -> bool {
+    let bytes = line.bytes()
+    let mut in_str = false
+    let mut in_char = false
+    let mut i = 0usize
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_str {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '"' {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if in_char {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '\'' {
+                in_char = false
+            }
+            i += 1
+            continue
+        }
+        if b == '"' {
+            in_str = true
+        } else if b == '\'' {
+            in_char = true
+        } else if b == '/' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
+            return false
+        } else if b == '{' {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+fn count_code_parens(text: &str) -> int {
+    let bytes = text.bytes()
+    let mut delta = 0
+    let mut in_str = false
+    let mut in_char = false
+    let mut i = 0usize
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_str {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '"' {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if in_char {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '\'' {
+                in_char = false
+            }
+            i += 1
+            continue
+        }
+        if b == '"' {
+            in_str = true
+        } else if b == '\'' {
+            in_char = true
+        } else if b == '/' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
+            break
+        } else if b == '(' {
+            delta += 1
+        } else if b == ')' {
+            delta -= 1
+        }
+        i += 1
+    }
+    return delta
+}
+
+/// Counts net `{` - `}` outside strings, chars, triple-quoted strings, and comments.
+fn scan_line_braces(line: &str, in_block_comment: &mut bool, in_triple_str: &mut bool) -> int {
+    let bytes = line.bytes()
+    let mut delta = 0
+    let mut in_str = false
+    let mut in_char = false
+    let mut i = 0usize
+
+    while i < bytes.len() {
+        if *in_block_comment {
+            if bytes[i] == '*' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
+                *in_block_comment = false
+                i += 2
+            } else {
+                i += 1
+            }
+            continue
+        }
+
+        if *in_triple_str {
+            if i + 2 < bytes.len() &&
+                bytes[i] == '"' &&
+                bytes[i + 1] == '"' &&
+                bytes[i + 2] == '"'
+            {
+                *in_triple_str = false
+                i += 3
+            } else {
+                i += 1
+            }
+            continue
+        }
+
+        let b = bytes[i]
+        if in_str {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '"' {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+
+        if in_char {
+            if b == '\\' && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == '\'' {
+                in_char = false
+            }
+            i += 1
+            continue
+        }
+
+        if b == '/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == '/' {
+                break
+            }
+            if bytes[i + 1] == '*' {
+                *in_block_comment = true
+                i += 2
+                continue
+            }
+        }
+
+        if b == '"' {
+            if i + 2 < bytes.len() && bytes[i + 1] == '"' && bytes[i + 2] == '"' {
+                *in_triple_str = true
+                i += 3
+                continue
+            }
+            in_str = true
+            i += 1
+            continue
+        }
+
+        if b == '\'' {
+            in_char = true
+            i += 1
+            continue
+        }
+
+        if b == '{' {
+            delta += 1
+        } else if b == '}' {
+            delta -= 1
+        }
+        i += 1
+    }
+    return delta
+}
+
+fn tbl_str(tbl: &toml.Table, key: &str) -> str {
+    let val = tbl.get(key) else { return str("") }
+    return (val.as_str() else "").copy()
+}
+
+fn format_dep_entry(name: &str, val: &toml.Toml) -> str {
+    if let tbl = val.as_table() {
+        let ver = tbl_str(tbl, "version")
+        let git = tbl_str(tbl, "git")
+        if !git.is_empty() && !ver.is_empty() {
+            return f"{name} ({git}@{ver})"
+        }
+        if !git.is_empty() {
+            return f"{name} ({git})"
+        }
+        if !ver.is_empty() {
+            return f"{name} ({ver})"
+        }
+    }
+    return name.copy()
+}
+
+fn extract_readme_summary(readme: &str, pkg_name: &str) -> str {
+    let mut para = str("")
+    let mut in_code = false
+    for line in readme.lines() {
+        let t = line.trim()
+        if t.starts_with("```") {
+            in_code = !in_code
+            continue
+        }
+        if in_code {
+            continue
+        }
+        if t.is_empty() {
+            if !para.is_empty() {
+                break
+            }
+            continue
+        }
+        if t.starts_with("#") || t.starts_with("![") || t.starts_with("<") {
+            if !para.is_empty() {
+                break
+            }
+            continue
+        }
+        if !para.is_empty() {
+            para.push(' ')
+        }
+        para.push_str(t)
+    }
+    if para.is_empty() {
+        return f"Kraken library `{pkg_name}`."
+    }
+    return para
+}
+
+fn count_code_blocks(md: &str) -> int {
+    let mut fences = 0
+    for line in md.lines() {
+        if line.trim().starts_with("```") {
+            fences += 1
+        }
+    }
+    return fences / 2
+}
+
+/// Converts a package name to a safe `std/docs` filename slug (`a-z`, `0-9`, `-`, `_`).
+pub fn make_page_slug(name: &str) -> str {
+    let lower = name.trim().to_lower()
+    let mut out = str("")
+    for b in lower.bytes() {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if ok {
+            out.push(b as char)
+        } else if !out.is_empty() && !out.ends_with("-") {
+            out.push('-')
+        }
+    }
+    if out.is_empty() {
+        return str("package")
+    }
+    return out
+}
+
+fn contains_str(list: &[str], needle: &str) -> bool {
+    for item in list {
+        if item == needle {
+            return true
+        }
+    }
+    return false
+}
+
+fn sort_strings(items: &[str]) -> [str] {
+    let mut out = items.copy()
+    let mut i = 1usize
+    while i < out.len() {
+        let key = out[i].copy()
+        let mut j = i
+        while j > 0 && out[j - 1] > key {
+            out[j] = out[j - 1].copy()
+            j -= 1
+        }
+        out[j] = key
+        i += 1
+    }
+    return out
+}

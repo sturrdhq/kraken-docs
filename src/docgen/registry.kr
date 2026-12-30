@@ -1,0 +1,457 @@
+import "std/clock"
+import "std/fs"
+import "std/http"
+import { Request, Response, ServerWith, Status } from "std/http"
+import "std/json"
+import "std/markdown"
+import "std/path"
+import { Db } from "std/sqlite"
+import "std/sync"
+import { Mutex } from "std/sync"
+import { Values, fill } from "std/template"
+
+/// Public JSON representation of an indexed Kraken package returned by `/api/packages`.
+pub struct PackageSummaryJson {
+    pub slug: str
+    pub name: str
+    pub version: str
+    pub kraken_req: str
+    pub repo: str
+    pub category: str
+    pub summary: str
+    pub install_cmd: str
+    pub docs_url: str
+    pub total_items: int
+    pub documented_items: int
+    pub example_count: int
+}
+
+/// JSON request body accepted by `POST /api/index`.
+struct IndexRequestJson {
+    repo: str
+    category: str?
+}
+
+/// Shared state for the zero-account Git Package Index & Auto-Docs server.
+pub struct RegistryState {
+    pub db: Db
+    pub out_dir: str
+    pub md_dir: str
+    pub cache_dir: str
+    pub allow_local: bool
+    pub search_cache: [SearchEntry]
+
+    /// Creates the SQLite schema if it does not yet exist.
+    pub fn ensure_schema(&mut self) fails str {
+        try self.db.exec("""
+            CREATE TABLE IF NOT EXISTS packages (
+                slug TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                kraken_req TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                local_path TEXT NOT NULL,
+                category TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                total_items INTEGER NOT NULL,
+                documented_items INTEGER NOT NULL,
+                example_count INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """)
+    }
+
+    /// Upserts package metadata into SQLite.
+    pub fn upsert_package(&mut self, pkg: &PackageDoc, local_path: &str) fails str {
+        let mut stmt = try self.db.prepare("""
+            INSERT INTO packages (
+                slug, name, version, kraken_req, repo, local_path,
+                category, summary, total_items, documented_items, example_count, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            ON CONFLICT(slug) DO UPDATE SET
+                name = excluded.name,
+                version = excluded.version,
+                kraken_req = excluded.kraken_req,
+                repo = excluded.repo,
+                local_path = excluded.local_path,
+                category = excluded.category,
+                summary = excluded.summary,
+                total_items = excluded.total_items,
+                documented_items = excluded.documented_items,
+                example_count = excluded.example_count,
+                updated_at = excluded.updated_at
+            """)
+        try stmt.bind_text(1, &pkg.slug)
+        try stmt.bind_text(2, &pkg.name)
+        try stmt.bind_text(3, &pkg.version)
+        try stmt.bind_text(4, &pkg.kraken_req)
+        try stmt.bind_text(5, &pkg.repo)
+        try stmt.bind_text(6, local_path)
+        try stmt.bind_text(7, &pkg.category)
+        try stmt.bind_text(8, &pkg.summary)
+        try stmt.bind_int(9, pkg.total_items)
+        try stmt.bind_int(10, pkg.documented_items)
+        try stmt.bind_int(11, pkg.example_count)
+        try stmt.bind_int(12, clock.now_ms())
+        let _ = try stmt.step()
+    }
+
+    /// Loads all registered package sources from SQLite in stable order.
+    pub fn list_sources(&mut self) -> [PackageSource] fails str {
+        let mut stmt = try self.db.prepare(
+            "SELECT repo, local_path, category, summary FROM packages ORDER BY category ASC, name ASC",
+        )
+        let mut out: [PackageSource] = []
+        while try stmt.step() {
+            let repo = try stmt.column_text(0)
+            let local_path = try stmt.column_text(1)
+            let category = try stmt.column_text(2)
+            out.push(PackageSource(
+                repo: repo,
+                local_path: local_path,
+                category: category,
+                summary_override: str(""),
+            ))
+        }
+        return out
+    }
+
+    /// Loads all indexed package summaries from SQLite for `/api/packages`.
+    pub fn list_summaries(&mut self) -> [PackageSummaryJson] fails str {
+        let mut stmt = try self.db.prepare("""
+            SELECT slug, name, version, kraken_req, repo, category, summary,
+                   total_items, documented_items, example_count
+            FROM packages
+            ORDER BY category ASC, name ASC
+            """)
+        let mut out: [PackageSummaryJson] = []
+        while try stmt.step() {
+            let slug = try stmt.column_text(0)
+            let name = try stmt.column_text(1)
+            let version = try stmt.column_text(2)
+            let kraken_req = try stmt.column_text(3)
+            let repo = try stmt.column_text(4)
+            let category = try stmt.column_text(5)
+            let summary = try stmt.column_text(6)
+            let total_items = try stmt.column_int(7)
+            let documented_items = try stmt.column_int(8)
+            let example_count = try stmt.column_int(9)
+            let install_cmd = repo.is_empty() ? f"import \"{name}\"" : f"kraken add {repo}"
+            out.push(PackageSummaryJson(
+                slug: slug.copy(),
+                name: name,
+                version: version,
+                kraken_req: kraken_req,
+                repo: repo,
+                category: category,
+                summary: summary,
+                install_cmd: install_cmd,
+                docs_url: f"/{slug}.html",
+                total_items: total_items,
+                documented_items: documented_items,
+                example_count: example_count,
+            ))
+        }
+        return out
+    }
+
+    /// Rebuilds the entire static HTML site + search index from every package in SQLite.
+    pub fn rebuild_site(&mut self) -> BuildReport fails str {
+        let sources = try self.list_sources()
+        let report = try build_site_from_sources(
+            &sources,
+            &self.out_dir,
+            &self.md_dir,
+            &self.cache_dir,
+            true,
+        )
+        // Refresh cached search entries from the freshly generated `search-index.json`.
+        let raw_idx = fs.read_file(&path.join(&self.out_dir, "search-index.json")) else _ {
+            str("[]")
+        }
+        self.search_cache = json.parse[[SearchEntry]](&raw_idx) else _ { [] }
+        return report
+    }
+
+    /// Indexes a single public Git repo (or local path when `allow_local` is true),
+    /// saves it to SQLite, and regenerates the static HTML docs site.
+    pub fn index_new_package(
+        &mut self,
+        raw_repo: &str,
+        raw_category: &str,
+    ) -> PackageDoc fails str {
+        let trimmed = raw_repo.trim()
+        if trimmed.is_empty() {
+            fail str("repository URL is required")
+        }
+        let category = clean_category(raw_category)
+
+        let mut source = PackageSource(
+            repo: str(""),
+            local_path: str(""),
+            category: category,
+            summary_override: str(""),
+        )
+
+        if self.allow_local && fs.is_dir(trimmed) {
+            source.local_path = trimmed.copy()
+        } else {
+            let norm = try normalize_repo_url(trimmed)
+            source.repo = norm.display_repo
+        }
+
+        let pkg = try load_package_source(&source, &self.cache_dir)
+        try self.upsert_package(&pkg, &source.local_path)
+        let _ = try self.rebuild_site()
+        return pkg
+    }
+}
+
+/// Opens SQLite, seeds from `packages.toml` if present, builds static HTML docs, and returns shared state.
+pub fn init_registry(
+    db_path: &str,
+    manifest_path: &str,
+    out_dir: &str,
+    md_dir: &str,
+    cache_dir: &str,
+    allow_local: bool,
+) -> Mutex[RegistryState] fails str {
+    let db = try Db.open(db_path)
+    let mut state = RegistryState(
+        db: db,
+        out_dir: out_dir.copy(),
+        md_dir: md_dir.copy(),
+        cache_dir: cache_dir.copy(),
+        allow_local: allow_local,
+        search_cache: [],
+    )
+    try state.ensure_schema()
+
+    if !manifest_path.is_empty() && fs.exists(manifest_path) {
+        let manifest_sources = try load_manifest(manifest_path)
+        for src in &manifest_sources {
+            let pkg = try load_package_source(src, cache_dir)
+            try state.upsert_package(&pkg, &src.local_path)
+        }
+    }
+
+    let _ = try state.rebuild_site()
+    return sync.mutex(state)
+}
+
+/// Wires all HTTP routes for the zero-account Git Package Index & static docs server.
+pub fn build_registry_server(
+    state: Mutex[RegistryState],
+) -> ServerWith[Mutex[RegistryState]] fails str {
+    let mut server = ServerWith.new(state)
+    try server.get("/", handle_home)
+    try server.get("/add", handle_add_page)
+    try server.get("/pkg/:slug", handle_pkg_redirect)
+    try server.get("/api/packages", handle_api_packages)
+    try server.get("/api/search", handle_api_search)
+    try server.post("/api/index", handle_api_index)
+    try server.post("/api/refresh/:slug", handle_api_refresh)
+    try server.get("/*filepath", handle_static)
+    return server
+}
+
+fn handle_home(state: &Mutex[RegistryState], _req: &Request) -> Response {
+    let out_dir = state.with_lock(|s| s.out_dir.copy())
+    return serve_dist_file(&out_dir, "index.html")
+}
+
+fn handle_add_page(_state: &Mutex[RegistryState], req: &Request) -> Response {
+    let mut prefill = str("")
+    let mut err_msg = str("")
+    if let q = req.query() {
+        prefill = (q.get("repo") else "").copy()
+        err_msg = (q.get("error") else "").copy()
+    }
+    return render_add_page(&prefill, &err_msg)
+}
+
+fn render_add_page(prefill: &str, error_msg: &str) -> Response {
+    let mut values = Values.new()
+    values.text("prefill_repo", prefill)
+    if error_msg.is_empty() {
+        values.html("status_banner", "")
+    } else {
+        let safe_err = markdown.escape_html(error_msg)
+        values.html("status_banner", &f"<div class=\"alert\">{safe_err}</div>")
+    }
+    let html = fill(ADD_PAGE_TEMPLATE, &values) else err {
+        return Response.text(Status.InternalServerError, &err)
+    }
+    return Response.html(Status.Ok, &html)
+}
+
+fn handle_pkg_redirect(state: &Mutex[RegistryState], req: &Request) -> Response {
+    let slug = make_page_slug(req.param("slug") else "")
+    let out_dir = state.with_lock(|s| s.out_dir.copy())
+    let target_file = path.join(&out_dir, &f"{slug}.html")
+    if fs.is_file(&target_file) {
+        return Response.redirect(Status.Found, &f"/{slug}.html") else _ {
+            return Response.error(Status.InternalServerError)
+        }
+    }
+    return Response.redirect(Status.Found, &f"/add?repo={http.percent_encode(&slug)}") else _ {
+        return Response.error(Status.NotFound)
+    }
+}
+
+fn handle_api_packages(state: &Mutex[RegistryState], _req: &Request) -> Response {
+    let list = state.with_lock(|s| try s.list_summaries()) else err {
+        return Response.json(Status.InternalServerError, &json_error(&err))
+    }
+    return Response.json(Status.Ok, &json.stringify(&list))
+}
+
+fn handle_api_search(state: &Mutex[RegistryState], req: &Request) -> Response {
+    let mut q = str("")
+    if let params = req.query() {
+        q = (params.get("q") else "").trim().to_lower()
+    }
+    if q.is_empty() {
+        return Response.json(Status.Ok, "[]")
+    }
+    let matches = state.with_lock(|s| {
+        let mut found: [SearchEntry] = []
+        for item in &s.search_cache {
+            if item.title.to_lower().contains(&q) ||
+                item.summary.to_lower().contains(&q) ||
+                item.pkg.to_lower().contains(&q)
+            {
+                found.push(item.copy())
+                if found.len() >= 25 {
+                    break
+                }
+            }
+        }
+        return found
+    })
+    return Response.json(Status.Ok, &json.stringify(&matches))
+}
+
+fn handle_api_index(state: &Mutex[RegistryState], req: &Request) -> Response {
+    let ct = (req.headers.get("content-type") else "").to_lower()
+    let is_json = ct.contains("application/json")
+    let raw_body = req.text() else ""
+
+    let mut repo = str("")
+    let mut category = str("Libraries")
+
+    if is_json {
+        let parsed = json.parse[IndexRequestJson](&raw_body) else err {
+            return Response.json(Status.BadRequest, &json_error(&f"invalid JSON body: {err}"))
+        }
+        repo = parsed.repo
+        if let c = parsed.category {
+            category = c.copy()
+        }
+    } else if let form = http.parse_query(&raw_body) {
+        repo = (form.get("repo") else "").copy()
+        category = (form.get("category") else "Libraries").copy()
+    } else {
+        return Response.json(
+            Status.BadRequest,
+            &json_error("expected JSON or form body with `repo`"),
+        )
+    }
+
+    let pkg = state.with_lock(|s| try s.index_new_package(&repo, &category)) else err {
+        if is_json {
+            return Response.json(Status.BadRequest, &json_error(&err))
+        }
+        return render_add_page(&repo, &err)
+    }
+
+    if is_json {
+        let summary = PackageSummaryJson(
+            slug: pkg.slug.copy(),
+            name: pkg.name.copy(),
+            version: pkg.version.copy(),
+            kraken_req: pkg.kraken_req.copy(),
+            repo: pkg.repo.copy(),
+            category: pkg.category.copy(),
+            summary: pkg.summary.copy(),
+            install_cmd: pkg.repo.is_empty() ? f"import \"{pkg.name}\"" : f"kraken add {pkg.repo}",
+            docs_url: f"/{pkg.slug}.html",
+            total_items: pkg.total_items,
+            documented_items: pkg.documented_items,
+            example_count: pkg.example_count,
+        )
+        return Response.json(Status.Ok, &json.stringify(&summary))
+    }
+
+    return Response.redirect(Status.SeeOther, &f"/{pkg.slug}.html") else _ {
+        return Response.error(Status.InternalServerError)
+    }
+}
+
+fn handle_api_refresh(state: &Mutex[RegistryState], req: &Request) -> Response {
+    let slug = make_page_slug(req.param("slug") else "")
+    let pkg = state.with_lock(|s| {
+        let mut stmt = try s.db.prepare(
+            "SELECT repo, local_path, category FROM packages WHERE slug = ?1",
+        )
+        try stmt.bind_text(1, &slug)
+        if !(try stmt.step()) {
+            fail f"unknown package '{slug}'"
+        }
+        let repo = try stmt.column_text(0)
+        let local_path = try stmt.column_text(1)
+        let category = try stmt.column_text(2)
+        let src = PackageSource(
+            repo: repo,
+            local_path: local_path,
+            category: category,
+            summary_override: str(""),
+        )
+        let pkg = try load_package_source(&src, &s.cache_dir)
+        try s.upsert_package(&pkg, &src.local_path)
+        let _ = try s.rebuild_site()
+        return pkg
+    }) else err {
+        return Response.json(Status.NotFound, &json_error(&err))
+    }
+    let out = f"{{\"ok\":true,\"slug\":\"{pkg.slug}\",\"version\":\"{pkg.version}\",\"docs_url\":\"/{pkg.slug}.html\"}}"
+    return Response.json(Status.Ok, &out)
+}
+
+fn handle_static(state: &Mutex[RegistryState], req: &Request) -> Response {
+    let rel = req.param("filepath") else ""
+    let decoded = http.percent_decode(rel) else {
+        return Response.text(Status.BadRequest, "invalid path encoding")
+    }
+    let out_dir = state.with_lock(|s| s.out_dir.copy())
+    return serve_dist_file(&out_dir, &decoded)
+}
+
+fn serve_dist_file(out_dir: &str, rel_path: &str) -> Response {
+    let clean_rel = rel_path.is_empty() ? "index.html" : rel_path
+    let safe_path = path.join_inside(out_dir, clean_rel) else {
+        return Response.text(Status.Forbidden, "forbidden path")
+    }
+    if !fs.is_file(&safe_path) {
+        return Response.text(Status.NotFound, "page not found")
+    }
+    let bytes = fs.read_bytes(&safe_path) else _ {
+        return Response.error(Status.InternalServerError)
+    }
+    return Response.file(&safe_path, bytes)
+}
+
+fn clean_category(raw: &str) -> str {
+    let t = raw.trim()
+    return when t {
+        "Database" | "Networking" | "Security" | "CLI & Logging" | "Core & Time" | "Libraries" {
+            t.copy()
+        }
+        _ { str("Libraries") }
+    }
+}
+
+fn json_error(msg: &str) -> str {
+    let escaped = json.stringify(&msg)
+    return f"{{\"error\":{escaped}}}"
+}

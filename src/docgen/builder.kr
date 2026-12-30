@@ -1,0 +1,465 @@
+import Docs from "std/docs"
+import "std/exec"
+import "std/fs"
+import "std/json"
+import "std/markdown"
+import "std/path"
+import { Values, fill } from "std/template"
+
+/// Validated Git repository coordinates for cloning and displaying `kraken add`.
+pub struct NormalizedRepo {
+    pub display_repo: str
+    pub clone_url: str
+    pub web_url: str
+    pub cache_slug: str
+}
+
+/// Summary returned after building the static HTML documentation site.
+pub struct BuildReport {
+    pub packages: [PackageDoc]
+    pub total_items: int
+    pub documented_items: int
+    pub example_count: int
+    pub search_entries: int
+}
+
+/// Strictly validates and normalizes a public Git repository reference such as
+/// `github.com/sturrdhq/kraken-colors` or `https://github.com/sturrdhq/kraken-colors`.
+/// Rejects shell characters, leading `-`, `file://`, `ssh://`, and `..` path traversal.
+pub fn normalize_repo_url(raw: &str) -> NormalizedRepo fails str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail str("repository URL cannot be empty")
+    }
+    if trimmed.starts_with("-") {
+        fail str("repository URL must not start with '-'")
+    }
+    if trimmed.starts_with("file://") ||
+        trimmed.starts_with("ssh://") ||
+        trimmed.starts_with("git@") ||
+        trimmed.starts_with("ext::")
+    {
+        fail str("only public https:// or host/owner/repo Git URLs are allowed")
+    }
+    if trimmed.contains("..") || trimmed.contains("\\") {
+        fail str("repository URL contains forbidden path characters")
+    }
+    for b in trimmed.bytes() {
+        let safe = (b >= 'a' && b <= 'z') ||
+            (b >= 'A' && b <= 'Z') ||
+            (b >= '0' && b <= '9') ||
+            b == '.' ||
+            b == '-' ||
+            b == '_' ||
+            b == '/' ||
+            b == ':'
+        if !safe {
+            fail f"repository URL contains invalid character '{b as char}'"
+        }
+    }
+
+    let stripped = if let s = trimmed.strip_prefix("https://") {
+        s
+    } else if let s = trimmed.strip_prefix("http://") {
+        s
+    } else {
+        trimmed
+    }
+
+    let no_slash = if let s = stripped.strip_suffix("/") {
+        s
+    } else {
+        stripped
+    }
+    let clean = if let s = no_slash.strip_suffix(".git") {
+        s
+    } else {
+        no_slash
+    }
+
+    let parts = clean.split("/")
+    if parts.len() < 3 {
+        fail f"expected host/owner/repo format (for example github.com/owner/repo), got '{trimmed}'"
+    }
+    let host = parts[0]
+    if !host.contains(".") || host.starts_with(".") || host.ends_with(".") {
+        fail f"invalid Git host '{host}'"
+    }
+    for part in &parts {
+        if part.is_empty() || part == "." || part == ".." {
+            fail f"invalid path segment in repository URL '{trimmed}'"
+        }
+    }
+
+    let display = clean.copy()
+    let clone_url = f"https://{display}.git"
+    let web_url = f"https://{display}"
+    let cache_slug = make_page_slug(&display.replace("/", "-").replace(".", "-"))
+    return NormalizedRepo(
+        display_repo: display,
+        clone_url: clone_url,
+        web_url: web_url,
+        cache_slug: cache_slug,
+    )
+}
+
+/// Clones or updates a public Git repository into `<cache_dir>/<slug>` without invoking a shell.
+pub fn fetch_git_repo(repo: &NormalizedRepo, cache_dir: &str) -> str fails str {
+    try fs.mkdir_all(cache_dir)
+    let target = path.join(cache_dir, &repo.cache_slug)
+    let git_dir = path.join(&target, ".git")
+
+    if fs.is_dir(&git_dir) {
+        let fetch = exec.run(
+            "git",
+            &[str("-C"), target.copy(), str("fetch"), str("--depth"), str("1"), str("origin")],
+            30000,
+        ) else err {
+            fail f"failed to run git fetch: {err}"
+        }
+        if fetch.timed_out {
+            fail str("git fetch timed out after 30s")
+        }
+        if fetch.code == 0 {
+            let _ = exec.run(
+                "git",
+                &[str("-C"), target.copy(), str("reset"), str("--hard"), str("FETCH_HEAD")],
+                15000,
+            ) else _ {
+                return target
+            }
+            return target
+        }
+        // Re-clone cleanly if the cached directory could not be updated.
+        fs.remove_all(&target) else _ {}
+    } else if fs.exists(&target) {
+        fs.remove_all(&target) else _ {}
+    }
+
+    let out = exec.run(
+        "git",
+        &[
+            str("clone"),
+            str("--depth"),
+            str("1"),
+            str("--single-branch"),
+            str("--"),
+            repo.clone_url.copy(),
+            target.copy(),
+        ],
+        30000,
+    ) else err {
+        fail f"failed to run git clone: {err}"
+    }
+    if out.timed_out {
+        fail f"cloning '{repo.display_repo}' timed out after 30s"
+    }
+    if out.code != 0 {
+        let msg = out.stderr.trim().is_empty() ? out.stdout.trim() : out.stderr.trim()
+        fail f"git clone failed for '{repo.display_repo}': {msg}"
+    }
+    return target
+}
+
+/// Resolves one `PackageSource` (using `local_path` when present on disk, otherwise cloning `repo`)
+/// and parses its `kraken.toml`, `README.md`, and `src/**/*.kr`.
+pub fn load_package_source(src: &PackageSource, cache_dir: &str) -> PackageDoc fails str {
+    let dir = if !src.local_path.is_empty() && fs.is_dir(&src.local_path) {
+        src.local_path.copy()
+    } else if !src.repo.is_empty() {
+        let norm = try normalize_repo_url(&src.repo)
+        try fetch_git_repo(&norm, cache_dir)
+    } else {
+        fail str("package entry has neither an existing local path nor a repo URL")
+    }
+
+    let display_repo = if !src.repo.is_empty() {
+        let norm = normalize_repo_url(&src.repo) else _ {
+            NormalizedRepo(
+                display_repo: src.repo.copy(),
+                clone_url: src.repo.copy(),
+                web_url: str(""),
+                cache_slug: str(""),
+            )
+        }
+        norm.display_repo
+    } else {
+        str("")
+    }
+
+    return try parse_package(&dir, &display_repo, &src.category, &src.summary_override)
+}
+
+/// Builds the complete Markdown + `SUMMARY.md` + static HTML site + search index from `sources`.
+pub fn build_site_from_sources(
+    sources: &[PackageSource],
+    out_dir: &str,
+    md_dir: &str,
+    cache_dir: &str,
+    live_mode: bool,
+) -> BuildReport fails str {
+    let mut packages: [PackageDoc] = []
+    for src in sources {
+        let pkg = try load_package_source(src, cache_dir)
+        packages.push(pkg)
+    }
+    return try build_site_from_packages(&packages, out_dir, md_dir, live_mode)
+}
+
+/// Renders already-parsed `PackageDoc`s into Markdown (`md_dir`), `SUMMARY.md`, and static HTML (`out_dir`).
+pub fn build_site_from_packages(
+    packages: &[PackageDoc],
+    out_dir: &str,
+    md_dir: &str,
+    live_mode: bool,
+) -> BuildReport fails str {
+    let assets_dir = path.join(out_dir, "assets")
+    try fs.mkdir_all(out_dir)
+    try fs.mkdir_all(&assets_dir)
+    try fs.mkdir_all(md_dir)
+
+    try fs.write_file(&path.join(&assets_dir, "site.css"), SITE_CSS)
+    try fs.write_file(&path.join(&assets_dir, "app.js"), APP_JS)
+
+    let summary_md = build_summary_md(packages)
+    try fs.write_file(&path.join(md_dir, "SUMMARY.md"), &summary_md)
+
+    let docs = Docs.read(&summary_md) else err {
+        fail f"std/docs rejected generated SUMMARY.md: {err}"
+    }
+
+    let mode_nav = live_mode ? "<a href=\"/add\">Index a Package</a>" : ""
+    let mut all_search: [SearchEntry] = []
+    let mut total_items = 0
+    let mut documented_items = 0
+    let mut example_count = 0
+
+    for pkg in packages {
+        let rendered = render_package_markdown(pkg)
+        try fs.write_file(&path.join(md_dir, &f"{pkg.slug}.md"), &rendered.markdown)
+
+        let addr = f"{pkg.slug}.html"
+        let page = docs.find(&addr) else {
+            fail f"std/docs could not find page '{addr}'"
+        }
+
+        let mut values = Values.new()
+        values.text("pkg_version", &pkg.version)
+        values.html("mode_nav", mode_nav)
+
+        if pkg.kraken_req.is_empty() {
+            values.html("kraken_badge", "")
+        } else {
+            let safe_req = markdown.escape_html(&pkg.kraken_req)
+            values.html("kraken_badge", &f"<span class=\"pill\">Kraken {safe_req}+</span>")
+        }
+
+        let pct = pkg.total_items > 0 ? (pkg.documented_items * 100) / pkg.total_items : 100
+        values.text(
+            "coverage_badge",
+            &f"{pct}% documented · {pkg.total_items} APIs · {pkg.example_count} examples",
+        )
+
+        if pkg.repo.is_empty() {
+            values.html("repo_link", "")
+            let imp = f"import \"{pkg.name}\""
+            let safe_imp = markdown.escape_html(&imp)
+            values.html(
+                "install_box",
+                &f"<div class=\"install-bar\"><code>{safe_imp}</code><button class=\"copy-btn\" type=\"button\" data-copy=\"{safe_imp}\">Copy</button></div>",
+            )
+        } else {
+            let web_url = f"https://{pkg.repo}"
+            let safe_url = markdown.escape_html(&web_url)
+            let safe_repo = markdown.escape_html(&pkg.repo)
+            values.html(
+                "repo_link",
+                &f"<a class=\"pill link\" href=\"{safe_url}\" target=\"_blank\" rel=\"noopener\">{safe_repo} ↗</a>",
+            )
+            let cmd = f"kraken add {pkg.repo}"
+            let safe_cmd = markdown.escape_html(&cmd)
+            values.html(
+                "install_box",
+                &f"<div class=\"install-bar\"><code>$ {safe_cmd}</code><button class=\"copy-btn\" type=\"button\" data-copy=\"{safe_cmd}\">Copy</button></div>",
+            )
+        }
+
+        if pkg.dependencies.is_empty() {
+            values.html("deps_section", "")
+        } else {
+            let mut dep_html = str("<p><strong>Dependencies:</strong> ")
+            let mut i = 0usize
+            while i < pkg.dependencies.len() {
+                if i > 0 {
+                    dep_html.push_str(", ")
+                }
+                dep_html.push_str(&f"<code>{markdown.escape_html(&pkg.dependencies[i])}</code>")
+                i += 1
+            }
+            dep_html.push_str("</p>")
+            values.html("deps_section", &dep_html)
+        }
+
+        let raw_html = docs.render(page, &rendered.markdown, DOC_PAGE_TEMPLATE, &values) else err {
+            fail f"std/docs failed to render '{pkg.name}': {err}"
+        }
+        let final_html = enhance_rendered_html(
+            &raw_html,
+            &pkg.name,
+            &rendered.type_links,
+            &rendered.fn_links,
+        )
+        try fs.write_file(&path.join(out_dir, &addr), &final_html)
+
+        total_items += pkg.total_items
+        documented_items += pkg.documented_items
+        example_count += pkg.example_count
+        for entry in &rendered.search_entries {
+            all_search.push(entry.copy())
+        }
+    }
+
+    // Write search index as both JSON and JS (JS enables instant search over file:// too).
+    let search_json = json.stringify(&all_search)
+    try fs.write_file(&path.join(out_dir, "search-index.json"), &search_json)
+    let search_js = f"window.KRAKEN_SEARCH = {search_json};\n"
+    try fs.write_file(&path.join(out_dir, "search-index.js"), &search_js)
+
+    // Render landing directory page (`dist/index.html`).
+    let home_html = try render_home_page(
+        packages,
+        total_items,
+        documented_items,
+        example_count,
+        live_mode,
+    )
+    try fs.write_file(&path.join(out_dir, "index.html"), &home_html)
+
+    return BuildReport(
+        packages: packages.copy(),
+        total_items: total_items,
+        documented_items: documented_items,
+        example_count: example_count,
+        search_entries: all_search.len() as int,
+    )
+}
+
+fn render_home_page(
+    packages: &[PackageDoc],
+    total_items: int,
+    documented_items: int,
+    example_count: int,
+    live_mode: bool,
+) -> str fails str {
+    let cats = ordered_categories(packages)
+    let mut cat_btns = str("")
+    for cat in &cats {
+        let safe_cat = markdown.escape_html(cat)
+        cat_btns.push_str(
+            &f"<button class=\"filter-btn\" type=\"button\" data-filter=\"{safe_cat}\" aria-pressed=\"false\">{safe_cat}</button>\n",
+        )
+    }
+
+    let mut cards = str("")
+    for pkg in packages {
+        let safe_name = markdown.escape_html(&pkg.name)
+        let safe_ver = markdown.escape_html(&pkg.version)
+        let safe_cat = markdown.escape_html(&pkg.category)
+        let safe_sum = markdown.escape_html(&pkg.summary)
+        let safe_slug = markdown.escape_html(&pkg.slug)
+        let search_blob = markdown.escape_html(
+            &f"{pkg.name} {pkg.category} {pkg.summary} {pkg.repo}",
+        )
+        let install_cmd = pkg.repo.is_empty() ? f"import \"{pkg.name}\"" : f"kraken add {pkg.repo}"
+        let safe_cmd = markdown.escape_html(&install_cmd)
+        let pct = pkg.total_items > 0 ? (pkg.documented_items * 100) / pkg.total_items : 100
+
+        cards.push_str(
+            &f"<article class=\"card\" data-cat=\"{safe_cat}\" data-search=\"{search_blob}\">\n",
+        )
+        cards.push_str("  <div class=\"card-head\">\n")
+        cards.push_str(&f"    <a class=\"card-title\" href=\"{safe_slug}.html\">{safe_name}</a>\n")
+        cards.push_str(&f"    <span class=\"pill ver\">v{safe_ver}</span>\n")
+        cards.push_str("  </div>\n")
+        cards.push_str(&f"  <p class=\"card-summary\">{safe_sum}</p>\n")
+        cards.push_str("  <div class=\"card-meta\">\n")
+        cards.push_str(&f"    <span class=\"pill cat\">{safe_cat}</span>\n")
+        cards.push_str(&f"    <span class=\"pill\">{pkg.total_items} APIs</span>\n")
+        cards.push_str(&f"    <span class=\"pill\">{pkg.example_count} examples</span>\n")
+        cards.push_str(&f"    <span class=\"pill\">{pct}% docs</span>\n")
+        cards.push_str("  </div>\n")
+        cards.push_str("  <div class=\"card-install\">\n")
+        cards.push_str(&f"    <code>{safe_cmd}</code>\n")
+        cards.push_str(
+            &f"    <button class=\"copy-btn\" style=\"background:var(--ink);color:var(--on-ink);\" type=\"button\" data-copy=\"{safe_cmd}\">Copy</button>\n",
+        )
+        cards.push_str("  </div>\n")
+        cards.push_str("  <div class=\"card-foot\">\n")
+        cards.push_str(&f"    <a href=\"{safe_slug}.html\">Read API Docs →</a>\n")
+        if !pkg.repo.is_empty() {
+            let safe_repo = markdown.escape_html(&pkg.repo)
+            cards.push_str(
+                &f"    <a href=\"https://{safe_repo}\" target=\"_blank\" rel=\"noopener\" style=\"color:var(--grey);\">Source ↗</a>\n",
+            )
+        }
+        cards.push_str("  </div>\n")
+        cards.push_str("</article>\n")
+    }
+
+    let first_href = packages.is_empty() ? str("index.html") : f"{packages[0].slug}.html"
+    let static_cta = f"<a class=\"btn main\" href=\"{first_href}\">Browse Docs</a>"
+    let doc_pct = total_items > 0 ? (documented_items * 100) / total_items : 100
+    let mut values = Values.new()
+    values.html("mode_nav", live_mode ? "<a href=\"/add\">Index a Package</a>" : "")
+    values.html(
+        "hero_cta",
+        live_mode ? "<a class=\"btn main\" href=\"/add\">+ Index a Git Repo</a>" : &static_cta,
+    )
+    values.text("pkg_count", &f"{packages.len()}")
+    values.text("item_count", &f"{total_items}")
+    values.text("example_count", &f"{example_count}")
+    values.text("doc_pct", &f"{doc_pct}")
+    values.html("category_buttons", &cat_btns)
+    values.html("package_cards", &cards)
+
+    return try fill(HOME_PAGE_TEMPLATE, &values)
+}
+
+/// Appends a new `[[package]]` entry to `packages.toml` if the repo/path is not already listed.
+pub fn append_to_manifest(
+    manifest_path: &str,
+    repo: &str,
+    local_path: &str,
+    category: &str,
+) -> bool fails str {
+    let existing = if fs.exists(manifest_path) {
+        try load_manifest(manifest_path)
+    } else {
+        []
+    }
+    for item in &existing {
+        if (!repo.is_empty() && item.repo == repo) ||
+            (!local_path.is_empty() && item.local_path == local_path)
+        {
+            return false
+        }
+    }
+
+    let mut block = str("\n[[package]]\n")
+    if !repo.is_empty() {
+        block.push_str(&f"repo = \"{repo}\"\n")
+    }
+    if !local_path.is_empty() {
+        block.push_str(&f"path = \"{local_path}\"\n")
+    }
+    let cat = category.is_empty() ? "Libraries" : category
+    block.push_str(&f"category = \"{cat}\"\n")
+
+    if fs.exists(manifest_path) {
+        try fs.append_file(manifest_path, &block)
+    } else {
+        let header = "# Kraken Package Index manifest.\n"
+        try fs.write_file(manifest_path, &f"{header}{block}")
+    }
+    return true
+}

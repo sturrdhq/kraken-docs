@@ -1,0 +1,118 @@
+/// A configured package entry to index from disk or a public Git repository.
+pub struct PackageSource {
+    pub repo: str
+    pub local_path: str
+    pub category: str
+    pub summary_override: str
+}
+
+/// A public field on a struct.
+pub struct FieldDoc {
+    pub name: str
+    pub ty: str
+    pub doc: str
+}
+
+/// A variant on a public enum.
+pub struct VariantDoc {
+    pub name: str
+    pub payload: str
+    pub doc: str
+}
+
+/// A public top-level function, struct/enum method, or trait method.
+pub struct FnDoc {
+    pub name: str
+    pub signature: str
+    pub doc: str
+    pub source_file: str
+    pub line: int
+    pub is_method: bool
+}
+
+/// A public struct declaration with its public fields, methods, and implemented traits.
+pub struct StructDoc {
+    pub name: str
+    pub signature: str
+    pub doc: str
+    pub fields: [FieldDoc]
+    pub methods: [FnDoc]
+    pub impl_traits: [str]
+    pub source_file: str
+    pub line: int
+}
+
+/// A public enum declaration with its variants, methods, and implemented traits.
+pub struct EnumDoc {
+    pub name: str
+    pub signature: str
+    pub doc: str
+    pub variants: [VariantDoc]
+    pub methods: [FnDoc]
+    pub impl_traits: [str]
+    pub source_file: str
+    pub line: int
+}
+
+/// A public trait declaration and its methods.
+pub struct TraitDoc {
+    pub name: str
+    pub signature: str
+    pub doc: str
+    pub methods: [FnDoc]
+    pub source_file: str
+    pub line: int
+}
+
+/// A public constant declaration.
+pub struct ConstDoc {
+    pub name: str
+    pub signature: str
+    pub doc: str
+    pub source_file: str
+    pub line: int
+}
+
+/// Documentation extracted from one Kraken module (`src/` or `src/<submod>/`).
+pub struct ModuleDoc {
+    pub module_path: str
+    pub functions: [FnDoc]
+    pub structs: [StructDoc]
+    pub enums: [EnumDoc]
+    pub traits: [TraitDoc]
+    pub consts: [ConstDoc]
+}
+
+/// A recorded `impl Trait for Type` relationship within a module.
+pub struct ImplLink {
+    pub trait_name: str
+    pub target_name: str
+}
+
+/// Complete extracted documentation for a Kraken library package.
+pub struct PackageDoc {
+    pub name: str
+    pub slug: str
+    pub version: str
+    pub kraken_req: str
+    pub repo: str
+    pub category: str
+    pub summary: str
+    pub readme_md: str
+    pub dependencies: [str]
+    pub modules: [ModuleDoc]
+    pub total_items: int
+    pub documented_items: int
+    pub example_count: int
+    pub source_dir: str
+}
+
+/// One searchable entry written into the client-side search index.
+pub struct SearchEntry {
+    pub title: str
+    pub pkg: str
+    pub kind: str
+    pub href: str
+    pub summary: str
+    pub signature: str
+}
