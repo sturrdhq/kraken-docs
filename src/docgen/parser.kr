@@ -187,7 +187,7 @@ fn collect_module_dir(dir: &str, module_path: &str, out: &mut [ModuleDoc]) fails
         let full = path.join(dir, entry)
         if fs.is_dir(&full) {
             subdirs.push(entry.copy())
-        } else if entry.ends_with(".kr") {
+        } else if entry.ends_with(".kr") && entry != "main.kr" && !entry.ends_with("_test.kr") {
             kr_files.push(entry.copy())
         }
     }
@@ -215,7 +215,7 @@ fn collect_module_dir(dir: &str, module_path: &str, out: &mut [ModuleDoc]) fails
 
     for sub in &subdirs {
         let full = path.join(dir, sub)
-        let sub_mod = f"{module_path}/{sub}"
+        let sub_mod = sub == module_path ? module_path.copy() : f"{module_path}/{sub}"
         try collect_module_dir(&full, &sub_mod, out)
     }
 }

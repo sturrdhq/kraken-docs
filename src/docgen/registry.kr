@@ -444,7 +444,8 @@ fn serve_dist_file(out_dir: &str, rel_path: &str) -> Response {
 fn clean_category(raw: &str) -> str {
     let t = raw.trim()
     return when t {
-        "Database" | "Networking" | "Security" | "CLI & Logging" | "Core & Time" | "Libraries" {
+        "Graphics & Media" | "Database" | "Networking" | "Security" | "CLI & Logging" |
+            "Core & Time" | "Libraries" {
             t.copy()
         }
         _ { str("Libraries") }

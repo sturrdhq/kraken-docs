@@ -945,6 +945,7 @@ fn fallback_slug(text: &str) -> str {
 
 fn ordered_categories(packages: &[PackageDoc]) -> [str] {
     let preferred = [
+        str("Graphics & Media"),
         str("Database"),
         str("Networking"),
         str("Security"),

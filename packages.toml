@@ -55,3 +55,28 @@ category = "Networking"
 [[package]]
 repo = "github.com/sturrdhq/kraken-colors"
 category = "CLI & Logging"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-image"
+path = "/Users/mac/Desktop/kraken-image"
+category = "Graphics & Media"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-sdl"
+path = "/Users/mac/Desktop/kraken-sdl"
+category = "Graphics & Media"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-media"
+path = "/Users/mac/Desktop/kraken-media"
+category = "Graphics & Media"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-raylib"
+path = "/Users/mac/Desktop/kraken-raylib"
+category = "Graphics & Media"
+
+[[package]]
+repo = "github.com/sturrdhq/kraken-wgpu"
+path = "/Users/mac/Desktop/kraken-wgpu"
+category = "Graphics & Media"
