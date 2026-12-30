@@ -6,3 +6,5 @@ registry.db
 *.db-wal
 *.db-shm
 kraken-docs
+
+.DS_Store
