@@ -33,3 +33,7 @@ kraken run -- serve --port 8090
 - Browse the directory at `http://127.0.0.1:8090/`
 - Paste any public Git repository URL at `http://127.0.0.1:8090/add` (or `POST /api/index`) to clone, parse, generate static HTML docs, and add it to the searchable SQLite directory immediately
 - Query `GET /api/packages` and `GET /api/search?q=query`
+
+## License
+
+MIT, see [LICENSE](LICENSE).
